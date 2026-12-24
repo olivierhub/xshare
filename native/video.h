@@ -4,7 +4,7 @@
 
 // Each stdout record is a big-endian size followed by a tag and payload.
 // The browser receives the tag and payload together as one WebSocket message.
-enum { STATUS = 0, NVENC = 1, X264 = 2, JPEG = 3, KEY = 128 };
+enum { STATUS = 0, NVENC = 1, X264 = 2, JPEG = 3, CURSOR_IMAGE = 4, KEY = 128 };
 bool record(unsigned char tag, const void *payload, int size);
 bool video(XImage *img, int fps, int height, const char *codec);
 void close_video(void);

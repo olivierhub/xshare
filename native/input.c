@@ -120,17 +120,15 @@ static bool focused(Source *s) {
 
 // Walk down the actual stacking order, including window manager frames.
 // Never intentionally click through a covering window to reach a captured one.
-static bool visible_at(Source *s, int *x, int *y) {
+bool source_visible_at(Source *s, int root_x, int root_y) {
     if (s->win == s->root)
         return true;
     Window child, w = s->root;
-    if (!XTranslateCoordinates(s->d, s->win, s->root, *x, *y, x, y, &child))
-        return false;
     for (int i = 0; i < 32 && w; ++i) {
         int dx, dy;
         if (w == s->win)
             return true;
-        if (!XTranslateCoordinates(s->d, s->root, w, *x, *y, &dx, &dy, &child))
+        if (!XTranslateCoordinates(s->d, s->root, w, root_x, root_y, &dx, &dy, &child))
             break;
         w = child;
     }
@@ -177,7 +175,10 @@ void handle_input(Source *s, const char *line) {
                b >= 0 && b < 65536 && btn >= 0 && btn < 10) {
         int x = s->x + (a * s->width) / 65536;
         int y = s->y + (b * s->height) / 65536;
-        if (!visible_at(s, &x, &y)) {
+        Window child;
+        if ((s->win != s->root &&
+             !XTranslateCoordinates(s->d, s->win, s->root, x, y, &x, &y, &child)) ||
+            !source_visible_at(s, x, y)) {
             if (btn) {
                 release_inputs(s->d);
                 record(STATUS, "blocked", 7);

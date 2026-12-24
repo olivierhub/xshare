@@ -1,4 +1,5 @@
 #include "input.h"
+#include "cursor.h"
 #include "video.h"
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
@@ -268,7 +269,7 @@ static bool consume_damage(Damage damage, XserverRegion area, XserverRegion chan
     return n > 0;
 }
 
-static int stream(Source *s, Atom output, int fps, int limit, const char *codec) {
+static int stream(Source *s, Atom output, int fps, int limit, const char *codec, bool with_cursor) {
     bool preview = !strcmp(codec, "preview");
     if (output) {
         if (!monitor(s, output, false))
@@ -304,10 +305,13 @@ static int stream(Source *s, Atom output, int fps, int limit, const char *codec)
         changes = XFixesCreateRegion(d, NULL, 0);
     }
     XRRQueryExtension(d, &rr_event, &error);
+    CursorTracker cursor = {0};
+    if (with_cursor)
+        cursor_start(&cursor, d);
     struct pollfd fds[] = {{ConnectionNumber(d), POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};
     int pending = 0;
     bool paused = false, reset = true, dirty = true;
-    int64_t next = 0;
+    int64_t next = 0, next_cursor = 0;
     while (!stopped) {
         while (XPending(d)) {
             XEvent e;
@@ -316,6 +320,8 @@ static int stream(Source *s, Atom output, int fps, int limit, const char *codec)
                 return 0;
             if (damage && e.type == damage_event + XDamageNotify)
                 dirty = true;
+            if (cursor.enabled && e.type == cursor.event)
+                cursor.changed = true;
             if (output &&
                 (e.type == rr_event + RRScreenChangeNotify || e.type == rr_event + RRNotify)) {
                 if (!monitor(s, output, true))
@@ -325,6 +331,7 @@ static int stream(Source *s, Atom output, int fps, int limit, const char *codec)
                 release_inputs(d);
                 close_source();
                 paused = true;
+                cursor.visible = false;
                 if (!record(STATUS, "paused", 6))
                     return 1;
             } else if (e.type == MapNotify) {
@@ -359,6 +366,16 @@ static int stream(Source *s, Atom output, int fps, int limit, const char *codec)
             }
             timeout = (int)delay;
         }
+        if (cursor.enabled && !paused && !reset) {
+            int64_t now = now_ms();
+            if (next_cursor <= now) {
+                if (!cursor_update(&cursor, s))
+                    return 1;
+                next_cursor = now + 16;
+            }
+            if (timeout < 0 || timeout > next_cursor - now)
+                timeout = (int)(next_cursor - now);
+        }
         if (poll(fds, 2, timeout) < 0 && errno != EINTR)
             return 1;
         if (fds[1].revents && !commands(s, &pending, paused))
@@ -382,14 +399,15 @@ int main(int argc, char **argv) {
         XCloseDisplay(d);
         return 0;
     }
-    if (argc != 5)
+    if (argc != 5 && argc != 6)
         return 2;
     Atom output = argv[1][0] == 'm' ? strtoul(argv[1] + 1, NULL, 10) : 0;
     Source source = {.d = d, .root = root, .win = output ? root : strtoul(argv[1], NULL, 0)};
     int fps = atoi(argv[2]), height = atoi(argv[3]);
     if (fps < 1 || fps > 60 || height < 90 || height > 2160)
         return 2;
-    int result = stream(&source, output, fps, height, argv[4]);
+    int result =
+        stream(&source, output, fps, height, argv[4], argc == 6 && !strcmp(argv[5], "cursor"));
     release_inputs(d);
     close_source();
     XCloseDisplay(d);

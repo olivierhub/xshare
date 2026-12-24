@@ -132,9 +132,10 @@ async def receive_controls(ws, proc, view_only):
             await proc.stdin.drain()
 
 
-async def stream(ws, xid, fps, height, codec, view_only):
+async def stream(ws, xid, fps, height, codec, view_only, cursor):
+    flags = ["cursor"] if cursor else []
     proc = await asyncio.create_subprocess_exec(
-        HELPER, xid, str(fps), str(height), codec, stdin=PIPE, stdout=PIPE)
+        HELPER, xid, str(fps), str(height), codec, *flags, stdin=PIPE, stdout=PIPE)
     tasks = [asyncio.create_task(send_video(ws, proc)),
              asyncio.create_task(receive_controls(ws, proc, view_only))]
     try:
@@ -209,7 +210,7 @@ class Gateway:
             codec = "x264" if self.software else "auto"
             if hello.get("jpeg") is True:
                 codec, fps = "jpeg", min(fps, 15)
-            await stream(ws, xid, fps, height, codec, self.view_only)
+            await stream(ws, xid, fps, height, codec, self.view_only, hello.get("cursor") is True)
         except (ValueError, TypeError, asyncio.TimeoutError, web.HTTPException):
             return await self.reject(ws)
         finally:

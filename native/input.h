@@ -11,3 +11,4 @@ typedef struct {
 
 void release_inputs(Display *d);
 void handle_input(Source *s, const char *line);
+bool source_visible_at(Source *s, int root_x, int root_y);

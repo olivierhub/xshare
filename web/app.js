@@ -180,6 +180,8 @@ function controlling() {
 }
 function message(text, retry = "") {
   screenCanvas.hidden = true;
+  $("surface").hidden = true;
+  hideCursor();
   context.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
   $("message").hidden = false;
   $("status").textContent = text;
@@ -200,10 +202,45 @@ function cleanup() {
 function fit() {
   const scale = Math.min($("stage").clientWidth / screenCanvas.width,
                          $("stage").clientHeight / screenCanvas.height);
-  screenCanvas.style.width = screenCanvas.width * scale + "px";
-  screenCanvas.style.height = screenCanvas.height * scale + "px";
+  $("surface").style.width = screenCanvas.width * scale + "px";
+  $("surface").style.height = screenCanvas.height * scale + "px";
 }
 new ResizeObserver(fit).observe($("stage"));
+
+function hideCursor() {
+  $("cursor").hidden = true;
+  screenCanvas.classList.remove("remote-cursor");
+}
+
+// Binary tag 4 carries source-pixel coordinates, optionally followed by
+// a new bitmap and hotspot. Percentages follow scaling and full screen.
+function updateCursor(s, packet) {
+  if (s.paused || packet.byteLength < 9) {
+    s.hotspot = null;
+    hideCursor();
+    return;
+  }
+  const c = $("cursor");
+  const data = new DataView(packet, 1);
+  const x = data.getUint16(0), y = data.getUint16(2);
+  const width = data.getUint16(4), height = data.getUint16(6);
+  if (data.byteLength >= 16) {
+    const w = data.getUint16(8), h = data.getUint16(10);
+    if (data.byteLength !== 16 + 4 * w * h) return;
+    c.width = w;
+    c.height = h;
+    s.hotspot = {x: data.getUint16(12), y: data.getUint16(14)};
+    const rgba = new Uint8ClampedArray(packet, 17);
+    c.getContext("2d").putImageData(new ImageData(rgba, w, h), 0, 0);
+  }
+  if (!s.hotspot) return;
+  c.style.left = 100 * (x - s.hotspot.x) / width + "%";
+  c.style.top = 100 * (y - s.hotspot.y) / height + "%";
+  c.style.width = 100 * c.width / width + "%";
+  c.style.height = 100 * c.height / height + "%";
+  c.hidden = false;
+  screenCanvas.classList.add("remote-cursor");
+}
 
 function paint(s, frame) {
   try {
@@ -214,6 +251,7 @@ function paint(s, frame) {
         screenCanvas.width = w;
         screenCanvas.height = h;
         screenCanvas.hidden = false;
+        $("surface").hidden = false;
         $("message").hidden = true;
         $("control").disabled = viewOnly;
         fit();
@@ -281,11 +319,15 @@ function connect(jpeg = !("VideoDecoder" in window)) {
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     if (session !== s) return;
-    ws.send(JSON.stringify({token: key, id: selected.id, fps: +$("rate").value, height: +$("quality").value, jpeg}));
+    ws.send(JSON.stringify({token: key, id: selected.id, fps: +$("rate").value, height: +$("quality").value, jpeg, cursor:true}));
   };
   ws.onmessage = event => {
     if (session !== s) return;
-    if (typeof event.data !== "string") decode(s, new Uint8Array(event.data));
+    if (typeof event.data !== "string") {
+      const bytes = new Uint8Array(event.data);
+      if (bytes[0] === 4) updateCursor(s, event.data);
+      else decode(s, bytes);
+    }
     else if (event.data === "paused") {
       s.paused = true;
       setControl(false);

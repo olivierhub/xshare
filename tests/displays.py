@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import ssl
+import struct
 import subprocess
 import tempfile
 import tkinter as tk
@@ -46,8 +47,13 @@ async def check():
                     items = (await response.json())["items"]
                 monitors = {m["name"]: m["id"] for m in items if m["kind"] == "monitor"}
                 assert set(monitors) == {"LEFT", "RIGHT"}
+                def move(x):
+                    root.event_generate("<Motion>", x=x, y=525, warp=True)
+                    root.update()
+                move(300)
                 async with client.ws_connect(base + "/stream", origin=base, ssl=tls) as ws:
-                    await ws.send_json(dict(id=monitors["RIGHT"], token=token, fps=30, height=1080, jpeg=True))
+                    await ws.send_json(dict(id=monitors["RIGHT"], token=token, fps=30, height=1080,
+                                            jpeg=True, cursor=True))
 
                     async def next_frame():
                         packet = await ws.receive_bytes(timeout=3)
@@ -69,6 +75,15 @@ async def check():
                     root.update()
                     assert (await next_frame())[1] > 245
                     print("HTTPS/WSS OK. Only the selected 4K monitor produced 1080p frames.")
+                    move(4000)
+                    cursor = await ws.receive_bytes(timeout=2)
+                    assert struct.unpack_from("!B4H", cursor) == (4, 160, 525, 3840, 2160)
+                    assert len(cursor) > 17
+                    move(4100)
+                    assert await ws.receive_bytes(timeout=2) == struct.pack("!B4H", 4, 260, 525, 3840, 2160)
+                    move(300)
+                    assert await ws.receive_bytes(timeout=2) == bytes([4, 0])
+                    print("Monitor-relative cursor motion and hiding outside the source OK.")
         finally:
             if gateway.returncode is None:
                 gateway.terminate()

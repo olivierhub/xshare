@@ -114,6 +114,8 @@ async function keyboardTest(page) {
     await wait(250);
     await page.click("#screen");
     await color([0,188,96]);
+    await page.waitForSelector("#cursor");
+    assert.equal(await page.locator("#screen").evaluate(el => getComputedStyle(el).cursor), "none");
     await page.keyboard.press("a");
     await color([16,128,240]);
     console.log("Click and key OK");
@@ -160,6 +162,37 @@ async function keyboardTest(page) {
     await page.keyboard.type("hello");
     await hostPage.waitForFunction(() => document.querySelector("input").value === "hello");
     console.log("Chrome to Chrome video and typing OK");
+    // Change the X cursor without moving the mouse. Neither the graphic nor
+    // the hotspot is part of the window pixmap or of a video frame.
+    await hostPage.evaluate(() => {
+      const bitmap = document.createElement("canvas");
+      bitmap.width = 24;
+      bitmap.height = 20;
+      const g = bitmap.getContext("2d");
+      g.fillStyle = "#ff0080";
+      g.fillRect(0, 0, 16, 16);
+      document.querySelector("input").style.cursor = "url(" + bitmap.toDataURL() + ") 5 7, auto";
+    });
+    await page.waitForFunction(() => {
+      const c = document.getElementById("cursor");
+      if (c.hidden || c.width !== 24 || c.height !== 20) return false;
+      const pixel = c.getContext("2d").getImageData(6,6,1,1).data;
+      return pixel[0] === 255 && pixel[1] === 0 && pixel[2] === 128 && pixel[3] === 255;
+    });
+    const hotspotDelta = await page.evaluate(() => {
+      const bounds = document.getElementById("screen").getBoundingClientRect();
+      const c = document.getElementById("cursor").getBoundingClientRect();
+      return [c.x + c.width*5/24 - bounds.x - bounds.width/2,
+              c.y + c.height*7/20 - bounds.y - bounds.height/2];
+    });
+    assert(hotspotDelta.every(n => Math.abs(n) < 3), "Hotspot misaligned " + hotspotDelta);
+    await shot("cursor");
+    await hostPage.evaluate(() => document.querySelector("input").style.cursor = "none");
+    await page.waitForFunction(() => {
+      const c = document.getElementById("cursor");
+      return !c.hidden && !c.getContext("2d").getImageData(0,0,c.width,c.height).data.some(Boolean);
+    });
+    console.log("Custom cursor pixels, scaled hotspot, and hidden cursor OK");
     await hostPage.evaluate(() => {
       document.body.animate([{background:"#00bf88"}, {background:"#8463cf"}],
                             {duration:1000, direction:"alternate", iterations:Infinity});

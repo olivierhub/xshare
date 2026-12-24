@@ -110,7 +110,10 @@
       </div>
     </div>
     <div id="stage">
-      <canvas tabindex="0" id="screen" hidden aria-label="Remote view"></canvas>
+      <div id="surface" hidden>
+        <canvas tabindex="0" id="screen" hidden aria-label="Remote view"></canvas>
+        <canvas id="cursor" hidden aria-hidden="true"></canvas>
+      </div>
       <div id="message"><div id="status" role="status"></div><button id="retry" hidden>Reconnect</button></div>
     </div>
     <div id="info" class="row"><span class="dot"></span><span id="mode">View only</span><span id="stats"></span></div>

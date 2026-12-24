@@ -59,6 +59,7 @@ The Python gateway uses aiohttp to serve local HTML, CSS and JavaScript. No exte
 - XComposite provides a named pixmap for the selected window, even while another window covers it. The helper reopens the pixmap after resizing or restoring. Only an explicit monitor selection reads from the root drawable. An unavailable window never falls back to desktop capture.
 - XDamage tracks changes. XFixes filters monitor updates to the selected rectangle. MIT-SHM speeds up local pixel transfers where available. The helper allows up to three unacknowledged frames before waiting for the browser to catch up.
 - FFmpeg scales and encodes H.264 with NVENC when available, then tries libx264. Use `--software` to skip NVENC. Chrome decodes with [WebCodecs](https://developer.mozilla.org/en-US/docs/Web/API/VideoDecoder) using [Annex B frames](https://www.w3.org/TR/webcodecs-avc-codec-registration/). JPEG is the compatibility fallback. The status bar reports the active encoder, dimensions and measured video traffic.
+- XFixes supplies the host cursor image, transparency and hotspot. A separate overlay follows the pointer at the scale of the window or display, even if the video is idle. The host cursor disappears outside the source and when another window covers the pointer. Games that draw a pointer into their own frames can send a transparent hardware cursor.
 - XTest sends mouse and keyboard events. A covered click or loss of keyboard focus can pause control. Enable **Control** again to raise the source.
 
 ### Scope
