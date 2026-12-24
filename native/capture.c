@@ -1,0 +1,397 @@
+#include "input.h"
+#include "video.h"
+#include <X11/Xatom.h>
+#include <X11/Xutil.h>
+#include <X11/extensions/XShm.h>
+#include <X11/extensions/Xcomposite.h>
+#include <X11/extensions/Xdamage.h>
+#include <X11/extensions/Xfixes.h>
+#include <X11/extensions/Xrandr.h>
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/shm.h>
+#include <time.h>
+#include <unistd.h>
+
+static Display *d;
+static Window root;
+static int xerror;
+static volatile sig_atomic_t stopped;
+
+static void stop(int sig) {
+    (void)sig;
+    stopped = 1;
+}
+
+static int on_error(Display *display, XErrorEvent *e) {
+    (void)display;
+    xerror = e->error_code;
+    return 0;
+}
+
+static int64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+}
+
+// Use the window manager's top-level client list. Hex-encode untrusted X
+// properties so titles cannot affect record boundaries or introduce IDs.
+static unsigned char *property(Window win, const char *name, int bits, unsigned long *n) {
+    Atom actual;
+    int format;
+    unsigned long after;
+    unsigned char *data = NULL;
+    int rc = XGetWindowProperty(d, win, XInternAtom(d, name, False), 0, 4096, False,
+                                AnyPropertyType, &actual, &format, n, &after, &data);
+    if (rc == Success && format == bits && *n)
+        return data;
+    XFree(data);
+    return NULL;
+}
+
+static void field(const char *text) {
+    putchar('\t');
+    if (text) {
+        for (int i = 0; i < 2048 && text[i]; ++i)
+            printf("%02x", (unsigned char)text[i]);
+    }
+}
+
+static void list_sources(void) {
+    int count = 0;
+    XRRMonitorInfo *monitors = XRRGetMonitors(d, root, True, &count);
+    for (int i = 0; i < count; ++i) {
+        XRRMonitorInfo m = monitors[i];
+        char *name = XGetAtomName(d, m.name);
+        printf("m%lu\t%d\t%d\t1", m.name, m.width, m.height);
+        field("Display");
+        field(name);
+        putchar('\n');
+        XFree(name);
+    }
+    if (monitors)
+        XRRFreeMonitors(monitors);
+    unsigned long count_windows;
+    Window *list = (Window *)property(root, "_NET_CLIENT_LIST_STACKING", 32, &count_windows);
+    if (!list)
+        list = (Window *)property(root, "_NET_CLIENT_LIST", 32, &count_windows);
+    if (!list)
+        return;
+    Atom type = XInternAtom(d, "_NET_WM_WINDOW_TYPE_NORMAL", False);
+    Atom dialog = XInternAtom(d, "_NET_WM_WINDOW_TYPE_DIALOG", False);
+    Atom utility = XInternAtom(d, "_NET_WM_WINDOW_TYPE_UTILITY", False);
+    for (unsigned long i = count_windows; i; --i) {
+        Window w = list[i - 1];
+        XWindowAttributes attr;
+        if (!w || w == root || !XGetWindowAttributes(d, w, &attr) || attr.override_redirect ||
+            attr.class != InputOutput || attr.width < 2 || attr.height < 2)
+            continue;
+        unsigned long n;
+        Atom *types = (Atom *)property(w, "_NET_WM_WINDOW_TYPE", 32, &n);
+        if (types) {
+            bool include = types[0] == type || types[0] == dialog || types[0] == utility;
+            XFree(types);
+            if (!include)
+                continue;
+        }
+        char *title = (char *)property(w, "_NET_WM_NAME", 8, &n);
+        if (!title)
+            title = (char *)property(w, "WM_NAME", 8, &n);
+        XClassHint hint = {0};
+        XGetClassHint(d, w, &hint);
+        printf("0x%lx\t%d\t%d\t%d", w, attr.width, attr.height, attr.map_state == IsViewable);
+        field(hint.res_class ? hint.res_class : hint.res_name);
+        field(title);
+        putchar('\n');
+        XFree(hint.res_name);
+        XFree(hint.res_class);
+        XFree(title);
+    }
+    XFree(list);
+}
+
+static bool monitor(Source *s, Atom name, bool check) {
+    int count = 0;
+    bool ok = false;
+    XRRMonitorInfo *monitors = XRRGetMonitors(d, root, True, &count);
+    for (int i = 0; i < count; ++i) {
+        XRRMonitorInfo m = monitors[i];
+        if (m.name == name) {
+            ok = !check ||
+                 (s->x == m.x && s->y == m.y && s->width == m.width && s->height == m.height);
+            s->x = m.x;
+            s->y = m.y;
+            s->width = m.width;
+            s->height = m.height;
+            break;
+        }
+    }
+    if (monitors)
+        XRRFreeMonitors(monitors);
+    return ok;
+}
+
+static XShmSegmentInfo shm;
+static XImage *shared_image;
+static Pixmap pixmap;
+static int border;
+
+static void close_source(void) {
+    close_video();
+    if (shared_image) {
+        XShmDetach(d, &shm);
+        XDestroyImage(shared_image);
+        shmdt(shm.shmaddr);
+        shared_image = NULL;
+    }
+    if (pixmap)
+        XFreePixmap(d, pixmap);
+    pixmap = None;
+}
+
+static XImage *new_shared_image(Source *s, XWindowAttributes *attr) {
+    if (!XShmQueryExtension(d))
+        return NULL;
+    XImage *img =
+        XShmCreateImage(d, attr->visual, attr->depth, ZPixmap, NULL, &shm, s->width, s->height);
+    if (!img)
+        return NULL;
+    shm.shmid = shmget(IPC_PRIVATE, (size_t)img->bytes_per_line * img->height, IPC_CREAT | 0600);
+    if (shm.shmid >= 0) {
+        shm.shmaddr = shmat(shm.shmid, NULL, 0);
+        if (shm.shmaddr != (char *)-1) {
+            img->data = shm.shmaddr;
+            shm.readOnly = False;
+            XSync(d, False);
+            xerror = 0;
+            bool attached = XShmAttach(d, &shm);
+            XSync(d, False);
+            shmctl(shm.shmid, IPC_RMID, NULL);
+            if (attached && !xerror)
+                return img;
+            shmdt(shm.shmaddr);
+        } else {
+            shmctl(shm.shmid, IPC_RMID, NULL);
+        }
+    }
+    XDestroyImage(img);
+    return NULL;
+}
+
+static bool prepare(Source *s) {
+    XWindowAttributes attr;
+    if (!XGetWindowAttributes(d, s->win, &attr) || attr.map_state != IsViewable)
+        return false;
+    if (s->win != root) {
+        s->width = attr.width;
+        s->height = attr.height;
+        border = attr.border_width;
+        xerror = 0;
+        pixmap = XCompositeNameWindowPixmap(d, s->win);
+        XSync(d, False);
+        if (!pixmap || xerror)
+            return false;
+    }
+    if (s->width < 2 || s->height < 2 || s->width > 16384 || s->height > 16384 ||
+        s->height * s->width > 64000000 || attr.visual->red_mask != 0xff0000)
+        return false;
+    shared_image = new_shared_image(s, &attr);
+    return true;
+}
+
+static bool grab(Source *s, int fps, int limit, const char *codec) {
+    // The root drawable is used exclusively for an explicit monitor selection.
+    Drawable src = s->win == root ? root : pixmap;
+    if (!src)
+        return false;
+    XImage *img = shared_image;
+    int x = s->x + border, y = s->y + border;
+    if (img) {
+        if (!XShmGetImage(d, src, img, x, y, AllPlanes))
+            return false;
+    } else {
+        img = XGetImage(d, src, x, y, s->width, s->height, AllPlanes, ZPixmap);
+    }
+    bool ok = img && img->bits_per_pixel == 32 && img->byte_order == LSBFirst &&
+              video(img, fps, limit, codec);
+    if (img && !shared_image)
+        XDestroyImage(img);
+    return ok;
+}
+
+static bool commands(Source *s, int *pending, bool paused) {
+    static char buf[4096];
+    static size_t used;
+    ssize_t n = read(STDIN_FILENO, buf + used, sizeof(buf) - used);
+    if (n <= 0)
+        return false;
+    used += n;
+    size_t start = 0;
+    for (size_t i = 0; i < used; ++i) {
+        if (buf[i] != '\n')
+            continue;
+        buf[i] = 0;
+        const char *line = buf + start;
+        if (!strcmp(line, "ack")) {
+            if (*pending > 0)
+                --*pending;
+        } else if (!strcmp(line, "release")) {
+            release_inputs(d);
+        } else if (!paused) {
+            handle_input(s, line);
+        }
+        start = i + 1;
+    }
+    used -= start;
+    memmove(buf, buf + start, used);
+    return used < sizeof(buf);
+}
+
+// Damage on root includes every monitor. Only download the selected rectangle
+// if the changed region intersects it.
+static bool consume_damage(Damage damage, XserverRegion area, XserverRegion changes) {
+    if (!damage)
+        return true;
+    XDamageSubtract(d, damage, None, changes);
+    if (!area)
+        return true;
+    XFixesIntersectRegion(d, changes, changes, area);
+    int n = 0;
+    XRectangle *rects = XFixesFetchRegion(d, changes, &n);
+    XFree(rects);
+    return n > 0;
+}
+
+static int stream(Source *s, Atom output, int fps, int limit, const char *codec) {
+    bool preview = !strcmp(codec, "preview");
+    if (output) {
+        if (!monitor(s, output, false))
+            return 1;
+        XRRSelectInput(
+            d, root, RRScreenChangeNotifyMask | RRCrtcChangeNotifyMask | RROutputChangeNotifyMask);
+    } else {
+        int event, error, major, minor;
+        if (s->win == root || !s->win || !XCompositeQueryExtension(d, &event, &error) ||
+            !XCompositeQueryVersion(d, &major, &minor))
+            return 1;
+        XSelectInput(d, s->win, StructureNotifyMask);
+        XCompositeRedirectWindow(d, s->win, CompositeRedirectAutomatic);
+        XSync(d, False);
+        if (xerror)
+            return 1;
+    }
+    if (preview) {
+        // Give a newly redirected, previously obscured application time to repaint.
+        struct timespec wait = {0, 80000000};
+        nanosleep(&wait, NULL);
+        return prepare(s) && grab(s, fps, limit, codec) ? 0 : 1;
+    }
+    int damage_event = -1, rr_event = -1, error;
+    Damage damage = None;
+    if (XDamageQueryExtension(d, &damage_event, &error))
+        damage = XDamageCreate(d, s->win, XDamageReportNonEmpty);
+    XserverRegion area = None, changes = None;
+    int fixes_event;
+    if (damage && output && XFixesQueryExtension(d, &fixes_event, &error)) {
+        XRectangle rect = {s->x, s->y, s->width, s->height};
+        area = XFixesCreateRegion(d, &rect, 1);
+        changes = XFixesCreateRegion(d, NULL, 0);
+    }
+    XRRQueryExtension(d, &rr_event, &error);
+    struct pollfd fds[] = {{ConnectionNumber(d), POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};
+    int pending = 0;
+    bool paused = false, reset = true, dirty = true;
+    int64_t next = 0;
+    while (!stopped) {
+        while (XPending(d)) {
+            XEvent e;
+            XNextEvent(d, &e);
+            if (e.type == DestroyNotify)
+                return 0;
+            if (damage && e.type == damage_event + XDamageNotify)
+                dirty = true;
+            if (output &&
+                (e.type == rr_event + RRScreenChangeNotify || e.type == rr_event + RRNotify)) {
+                if (!monitor(s, output, true))
+                    return 1;
+            }
+            if (e.type == UnmapNotify) {
+                release_inputs(d);
+                close_source();
+                paused = true;
+                if (!record(STATUS, "paused", 6))
+                    return 1;
+            } else if (e.type == MapNotify) {
+                paused = false;
+                dirty = reset = true;
+            } else if (e.type == ConfigureNotify &&
+                       (s->width != e.xconfigure.width || s->height != e.xconfigure.height ||
+                        border != e.xconfigure.border_width)) {
+                dirty = reset = true;
+            }
+        }
+        // The browser acknowledges displayed frames. While behind, leave damage
+        // accumulated on X11 instead of capturing stale frames into a queue.
+        int timeout = -1;
+        if (!paused && pending < 3 && (dirty || !damage)) {
+            int64_t delay = next - now_ms();
+            if (delay <= 0) {
+                next = now_ms() + 1000 / fps;
+                dirty = false;
+                if (!consume_damage(damage, area, changes) && !reset)
+                    continue;
+                if (reset) {
+                    close_source();
+                    if (!prepare(s))
+                        return 1;
+                    reset = false;
+                }
+                if (!grab(s, fps, limit, codec))
+                    return 1;
+                ++pending;
+                continue;
+            }
+            timeout = (int)delay;
+        }
+        if (poll(fds, 2, timeout) < 0 && errno != EINTR)
+            return 1;
+        if (fds[1].revents && !commands(s, &pending, paused))
+            break;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    signal(SIGPIPE, SIG_IGN);
+    signal(SIGTERM, stop);
+    d = XOpenDisplay(NULL);
+    if (!d) {
+        fprintf(stderr, "Cannot open the X11 display. Run xshare inside your desktop session.\n");
+        return 2;
+    }
+    XSetErrorHandler(on_error);
+    root = DefaultRootWindow(d);
+    if (argc == 2 && !strcmp(argv[1], "list")) {
+        list_sources();
+        XCloseDisplay(d);
+        return 0;
+    }
+    if (argc != 5)
+        return 2;
+    Atom output = argv[1][0] == 'm' ? strtoul(argv[1] + 1, NULL, 10) : 0;
+    Source source = {.d = d, .root = root, .win = output ? root : strtoul(argv[1], NULL, 0)};
+    int fps = atoi(argv[2]), height = atoi(argv[3]);
+    if (fps < 1 || fps > 60 || height < 90 || height > 2160)
+        return 2;
+    int result = stream(&source, output, fps, height, argv[4]);
+    release_inputs(d);
+    close_source();
+    XCloseDisplay(d);
+    return result;
+}

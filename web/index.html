@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111216">
+  <title>Xshare</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="windows" viewBox="0 0 24 24"><rect x="3" y="7" width="14" height="14" rx="2"/><path d="M7 7V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2M3 11h14"/></symbol>
+    <symbol id="display" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4M8 21h8"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 5v5h-5m-11 9v-5h5m11-4A8 8 0 0 0 5 8m-1 6a8 8 0 0 0 15 2"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+    <symbol id="open" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="power" viewBox="0 0 24 24"><path d="M12 3v9M6 5.5a9 9 0 1 0 12 0"/></symbol>
+    <symbol id="pointer" viewBox="0 0 24 24"><path d="m4 3 6.7 18 2.5-7.5 7.8-3z"/></symbol>
+    <symbol id="full" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></symbol>
+    <symbol id="key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="m12 11 8-8m-4 4 3 3m-1-5 3 3"/></symbol>
+  </svg>
+
+  <header id="mast">
+    <div class="wrap row">
+      <div class="brand"><img src="/mark.svg" alt="" width="33" height="33">Xshare</div>
+      <div id="connected" class="row" hidden>
+        <span class="dot"></span><span id="host"></span>
+        <button id="leave" class="icon" title="Disconnect and forget access key" aria-label="Disconnect"><svg><use href="#power"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main id="login" hidden>
+    <section class="pair">
+      <div>
+        <h1>Connect to your desktop</h1>
+        <p>Enter the access key from your Xshare terminal to open a window or display here.</p>
+        <form id="pairing">
+          <label for="secret">Access key</label>
+          <div class="row entry"><svg><use href="#key"/></svg><input id="secret" type="password" placeholder="Paste access key or link" autocomplete="off" required></div>
+          <button class="primary">Connect <svg><use href="#arrow"/></svg></button>
+          <div class="error" role="alert" id="auth-error"></div>
+        </form>
+      </div>
+      <svg class="illustration" viewBox="0 0 400 340" aria-hidden="true">
+        <defs>
+          <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#6554b3"/><stop offset="1" stop-color="#efa4ba"/></linearGradient>
+          <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.25" fill="#b6a8fa" opacity=".27"/></pattern>
+          <clipPath id="frame"><rect x="96" y="125" width="230" height="138" rx="8"/></clipPath>
+        </defs>
+        <rect width="400" height="340" fill="url(#dots)"/>
+        <g transform="rotate(-8 185 150)" stroke="#897bc3"><rect x="54" y="55" width="242" height="171" rx="12" fill="#302b48"/><path d="M54 82h242"/></g>
+        <g transform="rotate(5 190 190)">
+          <rect x="88" y="96" width="246" height="175" rx="14" fill="#201e31" stroke="#b7aaff" stroke-width="2"/>
+          <path stroke="#b7aaff" stroke-width="6" stroke-dasharray=".1 10" stroke-linecap="round" d="M106 111h23"/>
+          <g clip-path="url(#frame)">
+            <path fill="url(#sky)" d="M96 125h230v138H96z"/><circle cx="245" cy="177" r="26" fill="#ffddc6"/>
+            <path fill="#7057ab" d="M90 243l95-80 68 64 42-38 50 44v64H90z"/>
+            <path fill="#41386e" d="M90 193l53 36 20-10 42 21 55-32 19 6 55-46v100H90z"/>
+            <path fill="#292448" d="m90 211 71 34 85-12 94-27v62H90z"/>
+          </g>
+          <path fill="#d2c8ff" stroke="#1b172a" stroke-width="4" stroke-linejoin="round" d="m278 229 22 65 11-27 28-10z"/>
+        </g>
+      </svg>
+    </section>
+  </main>
+
+  <main id="picker" class="wrap" hidden>
+    <h1>Choose a source</h1>
+    <div class="toolbar">
+      <nav class="row" aria-label="Sources">
+        <button id="window-tab" aria-pressed="true"><svg><use href="#windows"/></svg>Windows <span></span></button>
+        <button id="monitor-tab" aria-pressed="false"><svg><use href="#display"/></svg>Displays <span></span></button>
+      </nav>
+      <div class="row tools">
+        <label class="row entry"><svg><use href="#search"/></svg><input id="query" type="search" placeholder="Find a window" aria-label="Filter sources"></label>
+        <button class="icon" id="reload" title="Refresh sources" aria-label="Refresh sources"><svg><use href="#refresh"/></svg></button>
+      </div>
+    </div>
+    <p id="empty" role="status"></p>
+    <div id="grid"></div>
+    <details id="hidden-windows" hidden>
+      <summary>Minimized or on another workspace <span></span></summary>
+      <div id="hidden-list"></div>
+    </details>
+  </main>
+
+  <section id="viewer" hidden>
+    <div id="bar" class="row">
+      <button id="back-btn" title="Back to sources"><svg><use href="#back"/></svg><span>Sources</span></button>
+      <div id="current"></div>
+      <div class="row options">
+        <select id="quality" title="Maximum resolution" aria-label="Maximum resolution">
+          <option value="720">720p</option><option value="1080" selected>1080p</option>
+          <option value="1440">1440p</option><option value="2160">4K</option>
+        </select>
+        <select id="rate" title="Maximum frame rate" aria-label="Maximum frame rate">
+          <option value="15">15 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option>
+        </select>
+        <button id="control" aria-pressed="false" title="Bring the window forward and use the desktop keyboard and mouse"><svg><use href="#pointer"/></svg><span>Control</span></button>
+        <button id="fullscreen" class="icon" title="Full screen" aria-label="Full screen"><svg><use href="#full"/></svg></button>
+      </div>
+    </div>
+    <div id="stage">
+      <canvas tabindex="0" id="screen" hidden aria-label="Remote view"></canvas>
+      <div id="message"><div id="status" role="status"></div><button id="retry" hidden>Reconnect</button></div>
+    </div>
+    <div id="info" class="row"><span class="dot"></span><span id="mode">View only</span><span id="stats"></span></div>
+  </section>
+  <div id="notice" role="status" hidden></div>
+
+  <template id="tile">
+    <button class="tile">
+      <div class="thumb"><svg><use href="#windows"/></svg><img alt="" hidden></div>
+      <div class="caption"><div><strong></strong><small></small></div><svg><use href="#open"/></svg></div>
+    </button>
+  </template>
+</body>
+</html>

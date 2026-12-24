@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+project=$(dirname "$(readlink -f "$0")")
+make -s -C "$project" xshare-capture
+exec python3 "$project/server.py" "$@"

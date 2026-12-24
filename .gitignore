@@ -1,0 +1,6 @@
+/xshare-capture
+__pycache__/
+*.pem
+*.key
+.venv/
+node_modules/

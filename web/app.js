@@ -1,0 +1,369 @@
+"use strict";
+const $ = id => document.getElementById(id);
+let key = location.hash.slice(1) || sessionStorage.getItem("xshare") || "";
+history.replaceState(null, "", "/");
+let items = [], kind = "window", viewOnly = true, selected = null;
+let previews, observer, toastTimer, loading = 0;
+const screenCanvas = $("screen");
+const context = screenCanvas.getContext("2d", {alpha: false});
+
+function page(name) {
+  $("mast").hidden = name === "viewer";
+  for (const id of ["login", "picker", "viewer"]) $(id).hidden = id !== name;
+  document.title = name === "viewer" ? selected.app + " · Xshare" : "Xshare";
+}
+
+function notice(text) {
+  $("notice").textContent = text;
+  $("notice").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("notice").hidden = true, 4000);
+}
+
+async function api(path, options = {}) {
+  const response = await fetch("/api/" + path, {
+    ...options, headers: {Authorization: "Bearer " + key}, cache: "no-store"
+  });
+  if (!response.ok) throw new Error(String(response.status));
+  return response;
+}
+
+function stopPreviews() {
+  previews?.abort();
+  observer?.disconnect();
+  for (const img of document.querySelectorAll(".thumb img")) {
+    if (img.src) URL.revokeObjectURL(img.src);
+  }
+  $("grid").replaceChildren();
+  $("hidden-list").replaceChildren();
+}
+
+function logout(error = "") {
+  ++loading;
+  stopPreviews();
+  items = [];
+  key = "";
+  sessionStorage.removeItem("xshare");
+  $("connected").hidden = true;
+  $("query").value = "";
+  $("auth-error").textContent = error;
+  page("login");
+  $("secret").focus();
+}
+
+async function refresh(activate = null) {
+  const seq = ++loading;
+  $("reload").disabled = true;
+  $("auth-error").textContent = "";
+  try {
+    const data = await (await api("sources")).json();
+    if (seq !== loading) return;
+    sessionStorage.setItem("xshare", key);
+    items = data.items;
+    viewOnly = data.viewOnly;
+    $("host").textContent = data.host;
+    $("connected").hidden = false;
+    $("monitor-tab").hidden = data.pinned;
+    if (data.pinned) kind = "window";
+    page("picker");
+    drawSources();
+    if (activate) {
+      const shown = items.find(item => item.id === activate && item.visible);
+      if (shown) openSource(shown);
+      else notice("The window is still hidden. Restore it on the desktop and refresh.");
+    }
+  } catch (error) {
+    if (seq !== loading) return;
+    if (error.message === "401") logout("That key is invalid or has expired.");
+    else if (!$("login").hidden || $("connected").hidden) logout("Cannot reach the desktop. Check that Xshare is running.");
+    else notice("Could not refresh sources. Check the connection.");
+  } finally {
+    $("reload").disabled = false;
+  }
+}
+
+async function preview(img, signal) {
+  try {
+    const blob = await (await api("preview/" + img.dataset.id, {signal})).blob();
+    if (signal.aborted) return;
+    img.src = URL.createObjectURL(blob);
+    img.hidden = false;
+  } catch { /* A closed or hidden window keeps its placeholder until refresh. */ }
+}
+
+function drawSources() {
+  stopPreviews();
+  previews = new AbortController();
+  const {signal} = previews;
+  observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      observer.unobserve(entry.target);
+      preview(entry.target.querySelector("img"), signal);
+    }
+  });
+  for (const type of ["window", "monitor"]) {
+    const tab = $(type + "-tab");
+    tab.setAttribute("aria-pressed", type === kind);
+    tab.querySelector("span").textContent = items.filter(item => item.kind === type).length;
+  }
+  $("query").placeholder = kind === "monitor" ? "Find a display" : "Find a window";
+  $("grid").classList.toggle("displays", kind === "monitor");
+  const query = $("query").value.trim().toLowerCase();
+  const matches = items.filter(item => item.kind === kind &&
+    (item.name + " " + item.app).toLowerCase().includes(query));
+  $("empty").textContent = matches.length ? "" : query ? "No matching sources." : "No sources available. Try refreshing.";
+  for (const item of matches) {
+    const tile = $("tile").content.firstElementChild.cloneNode(true);
+    tile.querySelector("strong").textContent = item.name;
+    tile.querySelector("small").textContent = item.app + "  ·  " + item.width + " × " + item.height;
+    tile.title = item.name;
+    if (item.visible) {
+      tile.querySelector("img").dataset.id = item.id;
+      if (kind === "monitor") tile.querySelector("use").setAttribute("href", "#display");
+      tile.onclick = () => openSource(item);
+      $("grid").append(tile);
+      observer.observe(tile);
+    } else {
+      tile.disabled = viewOnly;
+      tile.onclick = async () => {
+        tile.disabled = true;
+        try {
+          await api("restore/" + item.id, {method: "POST"});
+          await new Promise(resolve => setTimeout(resolve, 450));
+          if (!signal.aborted) await refresh(item.id);
+        } catch { notice("Could not activate this window. Try refreshing."); }
+        tile.disabled = false;
+      };
+      $("hidden-list").append(tile);
+    }
+  }
+  const count = $("hidden-list").childElementCount;
+  $("hidden-windows").hidden = count === 0;
+  $("hidden-windows").open = !matches.some(i => i.visible) || !!query;
+  $("hidden-windows").querySelector("span").textContent = count;
+}
+
+$("pairing").onsubmit = event => {
+  event.preventDefault();
+  key = $("secret").value.trim().split("#").pop();
+  $("secret").value = "";
+  refresh();
+};
+$("leave").onclick = () => logout();
+$("reload").onclick = () => refresh();
+$("query").oninput = drawSources;
+for (const type of ["window", "monitor"]) {
+  $(type + "-tab").onclick = () => {
+    kind = type;
+    $("query").value = "";
+    drawSources();
+  };
+}
+
+let session;
+function send(data) {
+  if (session?.ws.readyState === WebSocket.OPEN) session.ws.send(data);
+}
+
+function setControl(value) {
+  const active = !!value && !viewOnly;
+  send(active ? "control" : "watch");
+  $("control").setAttribute("aria-pressed", active);
+  $("mode").textContent = active ? "Control on" : "View only";
+  screenCanvas.classList.toggle("active", active);
+  if (active) screenCanvas.focus({preventScroll: true});
+}
+function controlling() {
+  return screenCanvas.classList.contains("active") && !screenCanvas.hidden;
+}
+function message(text, retry = "") {
+  screenCanvas.hidden = true;
+  context.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
+  $("message").hidden = false;
+  $("status").textContent = text;
+  $("retry").hidden = !retry;
+  $("retry").textContent = retry;
+  $("control").disabled = true;
+  $("stats").textContent = "";
+}
+function cleanup() {
+  if (!session) return;
+  setControl(false);
+  const old = session;
+  session = null;
+  clearInterval(old.timer);
+  if (old.decoder && old.decoder.state !== "closed") old.decoder.close();
+  old.ws.close();
+}
+function fit() {
+  const scale = Math.min($("stage").clientWidth / screenCanvas.width,
+                         $("stage").clientHeight / screenCanvas.height);
+  screenCanvas.style.width = screenCanvas.width * scale + "px";
+  screenCanvas.style.height = screenCanvas.height * scale + "px";
+}
+new ResizeObserver(fit).observe($("stage"));
+
+function paint(s, frame) {
+  try {
+    if (s !== session) return;
+    if (!s.paused) {
+      const w = frame.displayWidth || frame.width, h = frame.displayHeight || frame.height;
+      if (screenCanvas.width !== w || screenCanvas.height !== h || screenCanvas.hidden) {
+        screenCanvas.width = w;
+        screenCanvas.height = h;
+        screenCanvas.hidden = false;
+        $("message").hidden = true;
+        $("control").disabled = viewOnly;
+        fit();
+      }
+      context.drawImage(frame, 0, 0);
+      s.frames++;
+    }
+    send("ack");
+  } finally { frame.close(); }
+}
+
+function stats(s) {
+  if (s !== session || screenCanvas.hidden) return;
+  const now = performance.now(), elapsed = now - s.last;
+  const rate = Math.round(s.frames * 1000 / elapsed);
+  $("stats").textContent = [s.codec, screenCanvas.width + " × " + screenCanvas.height,
+    rate + " fps", (s.bytes * 8 / elapsed / 1000).toFixed(2) + " Mbps"].join("  ·  ");
+  s.last = now;
+  s.frames = s.bytes = 0;
+}
+
+// Annex B puts the stream's actual profile, constraints and level in its SPS.
+function codecName(data) {
+  for (let i = 0; i + 6 < data.length; i++) {
+    if (data[i] === 0 && data[i+1] === 0 && data[i+2] === 1 && (data[i+3] & 31) === 7) {
+      return "avc1." + Array.from(data.subarray(i+4, i+7), b => b.toString(16).padStart(2, "0")).join("");
+    }
+  }
+  return "avc1.64002a";
+}
+function decode(s, bytes) {
+  const tag = bytes[0], data = bytes.subarray(1);
+  s.bytes += data.length;
+  s.paused = false;
+  if ((tag & 127) === 3) {
+    s.codec = "JPEG";
+    s.queue = s.queue.then(async () => {
+      if (s !== session) return;
+      paint(s, await createImageBitmap(new Blob([data], {type: "image/jpeg"})));
+    }).catch(() => { if (s === session) s.ws.close(); });
+    return;
+  }
+  s.codec = (tag & 127) === 1 ? "H.264 / NVENC" : "H.264 / CPU";
+  const fallback = () => {
+    if (s !== session) return;
+    connect(true);
+    notice("H.264 unavailable in this browser. Using JPEG.");
+  };
+  try {
+    if (!s.decoder) {
+      s.decoder = new VideoDecoder({output: frame => paint(s, frame), error: fallback});
+      s.decoder.configure({codec: codecName(data), optimizeForLatency: true});
+    }
+    s.decoder.decode(new EncodedVideoChunk({type: tag & 128 ? "key" : "delta",
+      timestamp: Math.round(performance.now() * 1000), data}));
+  } catch { fallback(); }
+}
+
+function connect(jpeg = !("VideoDecoder" in window)) {
+  cleanup();
+  message("Connecting…");
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/stream");
+  const s = session = {ws, bytes: 0, frames: 0, queue: Promise.resolve(), last: performance.now()};
+  s.timer = setInterval(() => stats(s), 1000);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    if (session !== s) return;
+    ws.send(JSON.stringify({token: key, id: selected.id, fps: +$("rate").value, height: +$("quality").value, jpeg}));
+  };
+  ws.onmessage = event => {
+    if (session !== s) return;
+    if (typeof event.data !== "string") decode(s, new Uint8Array(event.data));
+    else if (event.data === "paused") {
+      s.paused = true;
+      setControl(false);
+      message("This window is minimized or on another workspace.", viewOnly ? "" : "Show on desktop");
+    } else if (event.data === "blocked") {
+      setControl(false);
+      notice("Input paused. Enable Control to bring this window forward.");
+    }
+  };
+  ws.onclose = event => {
+    if (s !== session) return;
+    cleanup();
+    message(event.code === 1000 ? "This window has closed." : "Stream unavailable. Check the source or connection.", "Reconnect");
+    if (document.fullscreenElement) document.exitFullscreen();
+  };
+}
+
+function openSource(item) {
+  ++loading;
+  stopPreviews();
+  selected = item;
+  $("current").textContent = item.name;
+  $("control").hidden = viewOnly;
+  page("viewer");
+  connect();
+}
+$("back-btn").onclick = () => {
+  cleanup();
+  message("");
+  selected = null;
+  page("picker");
+  refresh();
+};
+$("control").onclick = () => setControl(!controlling());
+$("retry").onclick = async () => {
+  if (session?.paused && !viewOnly) {
+    try { await api("restore/" + selected.id, {method: "POST"}); }
+    catch { notice("Could not restore this window."); }
+  } else connect();
+};
+$("quality").onchange = $("rate").onchange = () => connect();
+$("fullscreen").onclick = async () => {
+  try {
+    await $("viewer").requestFullscreen();
+    if (controlling()) screenCanvas.focus();
+  } catch { notice("Full screen is unavailable."); }
+};
+
+const clamp = f => Math.max(0, Math.min(65535, Math.floor(f * 65536)));
+function pointer(event, button, down) {
+  const rect = screenCanvas.getBoundingClientRect();
+  send(JSON.stringify(["ptr", clamp((event.clientX - rect.left) / rect.width),
+    clamp((event.clientY - rect.top) / rect.height), button, down]));
+}
+screenCanvas.oncontextmenu = event => event.preventDefault();
+screenCanvas.onpointermove = event => { if (controlling()) pointer(event, 0, false); };
+screenCanvas.onpointerdown = screenCanvas.onpointerup = event => {
+  if (!controlling()) return;
+  event.preventDefault();
+  const down = event.type === "pointerdown";
+  if (down) {
+    screenCanvas.focus();
+    screenCanvas.setPointerCapture(event.pointerId);
+  }
+  pointer(event, [1, 2, 3, 8, 9][event.button] || 0, down);
+};
+screenCanvas.onwheel = event => {
+  if (!controlling()) return;
+  event.preventDefault();
+  pointer(event, event.deltaY < 0 ? 4 : 5, true);
+};
+screenCanvas.onkeydown = screenCanvas.onkeyup = event => {
+  if (!controlling()) return;
+  event.preventDefault();
+  if (!event.repeat) send(JSON.stringify(["key", event.code, event.type === "keydown"]));
+};
+screenCanvas.onblur = screenCanvas.onpointercancel = () => send("release");
+window.onblur = () => send("release");
+window.onpagehide = cleanup;
+
+if (key) refresh();
+else logout();

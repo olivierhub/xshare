@@ -1,0 +1,13 @@
+#pragma once
+#include <X11/Xlib.h>
+#include <stdbool.h>
+
+// Coordinates are relative to the window, or to the chosen monitor within root.
+typedef struct {
+    Display *d;
+    Window root, win;
+    int x, y, width, height;
+} Source;
+
+void release_inputs(Display *d);
+void handle_input(Source *s, const char *line);

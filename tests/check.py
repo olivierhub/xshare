@@ -1,0 +1,113 @@
+"""Integration tests. Run via make check, never on a personal desktop."""
+import asyncio
+import io
+import os
+from pathlib import Path
+import sys
+import unittest
+
+from aiohttp import WSMsgType, WSServerHandshakeError
+from aiohttp.test_utils import TestClient, TestServer
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import server
+
+TOKEN = "only-used-on-the-test-display"
+AUTH = {"Authorization": "Bearer " + TOKEN}
+
+
+class SmokeTest(unittest.IsolatedAsyncioTestCase):
+    async def start(self, *args):
+        process = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE,
+                                                       stdout=asyncio.subprocess.DEVNULL)
+        async def shutdown():
+            if process.returncode is None:
+                process.terminate()
+            await process.wait()
+        self.addAsyncCleanup(shutdown)
+        return process
+
+    async def asyncSetUp(self):
+        self.assertEqual(os.environ.get("XSHARE_TEST"), os.environ["DISPLAY"])
+        self.assertFalse(os.environ["DISPLAY"].startswith(":0"))
+        await self.start("openbox")
+        await asyncio.sleep(.35)
+        self.fixture = await self.start(sys.executable, "tests/fixture.py")
+        await asyncio.sleep(.5)
+        items = list((await server.sources()).values())
+        self.window = next(i["id"] for i in items if i["name"] == "Violet canvas")
+        self.other = next(i["id"] for i in items if i["name"] == "Coral canvas")
+        self.display = next(i["id"] for i in items if i["kind"] == "monitor")
+        self.client = TestClient(TestServer(server.Gateway(TOKEN, self.window, True).app()))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        self.origin = str(self.client.make_url("/")).rstrip("/")
+
+    async def connect(self, xid, token=TOKEN):
+        ws = await self.client.ws_connect("/stream", origin=self.origin)
+        await ws.send_json(dict(id=xid, token=token, fps=30, height=720, jpeg=True))
+        return ws
+
+    async def test_access(self):
+        for path in ["/api/sources", "/api/preview/" + self.window]:
+            async with self.client.get(path) as response:
+                self.assertEqual(response.status, 401)
+        async with self.client.get("/api/sources", headers=AUTH) as response:
+            data = await response.json()
+            self.assertEqual([x["id"] for x in data["items"]], [self.window])
+            self.assertTrue(data["viewOnly"])
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        async with self.client.post("/api/restore/" + self.window, headers=AUTH) as response:
+            self.assertEqual(response.status, 403)
+        with self.assertRaises(WSServerHandshakeError):
+            await self.client.ws_connect("/stream", origin="http://other.invalid")
+        for xid in [self.other, self.display, "0x0", "bogus"]:
+            async with self.client.get("/api/preview/" + xid, headers=AUTH) as response:
+                self.assertEqual(response.status, 404)
+            ws = await self.connect(xid)
+            self.assertEqual((await ws.receive(timeout=2)).data, 1008)
+        ws = await self.connect(self.window, "invalid")
+        self.assertEqual((await ws.receive(timeout=2)).data, 1008)
+
+    async def test_covered_window(self):
+        async with self.client.get("/api/preview/" + self.window, headers=AUTH) as response:
+            self.assertEqual(response.status, 200)
+            image = Image.open(io.BytesIO(await response.read()))
+            self.assertEqual(image.size, (360, 224))
+            self.assertGreater(image.getpixel((20, 20))[2], 160)
+        ws = await self.connect(self.window)
+        async def pixel():
+            packet = await ws.receive(timeout=3)
+            self.assertEqual(packet.type, WSMsgType.BINARY)
+            self.assertEqual(packet.data[0], 131)
+            frame = Image.open(io.BytesIO(packet.data[1:]))
+            await ws.send_str("ack")
+            return frame.getpixel((20, 20))
+        self.assertGreater((await pixel())[2], 160)
+        # A view-only client cannot raise, click, or type into the window.
+        await ws.send_str("control")
+        await asyncio.sleep(.2)
+        for event in [["ptr", 5, 5, 1, True], ["ptr", 5, 5, 1, False],
+                      ["key", "KeyA", True], ["key", "KeyA", False]]:
+            await ws.send_json(event)
+        await asyncio.sleep(.2)
+        top = next(i for i in (await server.sources()).values() if i["kind"] == "window")
+        self.assertEqual(top["id"], self.other)
+        self.fixture.stdin.write(b"paint\n")
+        for _ in range(5):
+            red, green, blue = await pixel()
+            if red > 200 and green > 140 and blue < 60:
+                break
+        else:
+            self.fail("Covered window did not update")
+        self.fixture.stdin.write(b"close\n")
+        end = await ws.receive(timeout=3)
+        if end.type == WSMsgType.TEXT:
+            self.assertEqual(end.data, "paused")  # Unmap can precede DestroyNotify.
+            end = await ws.receive(timeout=3)
+        self.assertEqual(end.type, WSMsgType.CLOSE)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
