@@ -170,6 +170,7 @@ function setControl(value) {
   const active = !!value && !viewOnly;
   send(active ? "control" : "watch");
   $("control").setAttribute("aria-pressed", active);
+  $("keyboard").hidden = !active;
   $("mode").textContent = active ? "Control on" : "View only";
   screenCanvas.classList.toggle("active", active);
   if (active) screenCanvas.focus({preventScroll: true});
@@ -292,6 +293,8 @@ function connect(jpeg = !("VideoDecoder" in window)) {
     } else if (event.data === "blocked") {
       setControl(false);
       notice("Input paused. Enable Control to bring this window forward.");
+    } else if (event.data === "unmapped") {
+      notice("This character is unavailable in the desktop's current keyboard layout.");
     }
   };
   ws.onclose = event => {
@@ -359,7 +362,20 @@ screenCanvas.onwheel = event => {
 screenCanvas.onkeydown = screenCanvas.onkeyup = event => {
   if (!controlling()) return;
   event.preventDefault();
-  if (!event.repeat) send(JSON.stringify(["key", event.code, event.type === "keydown"]));
+  const down = event.type === "keydown";
+  const message = ["key", event.code, down];
+  if ($("keyboard").value === "typed") {
+    // Let the host choose its own level-three modifier for AltGr characters.
+    if (event.key === "AltGraph") return;
+    if (down && [...event.key].length === 1 && !event.code.startsWith("Numpad")) {
+      message.push(event.key);
+    }
+  }
+  if (!event.repeat || message.length === 4) send(JSON.stringify(message));
+};
+$("keyboard").onchange = () => {
+  send("release");
+  screenCanvas.focus();
 };
 screenCanvas.onblur = screenCanvas.onpointercancel = () => send("release");
 window.onblur = () => send("release");

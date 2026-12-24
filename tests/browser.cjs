@@ -1,5 +1,8 @@
 const { chromium } = require("playwright");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const assert = require("node:assert/strict");
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const children = [];
@@ -7,6 +10,63 @@ function start(command, args=[]) {
   const proc = spawn(command, args, {stdio:["pipe","pipe","inherit"]});
   children.push(proc);
   return proc;
+}
+async function keyboardTest(page) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xshare-keys-"));
+  const output = path.join(dir, "typed");
+  const term = start("xterm", ["-u8", "-T", "Layout check", "-e", "python3", "-c",
+    "import sys\nfor line in sys.stdin:\n with open(sys.argv[1], 'a') as f: f.write(line)", output]);
+  // Dispatch Chrome's AZERTY key/code pairs independently of the test runner's layout.
+  const key = async (code, key, hold = false) => {
+    await page.dispatchEvent("#screen", "keydown", {code, key});
+    if (!hold) await page.dispatchEvent("#screen", "keyup", {code, key});
+  };
+  const submit = async expected => {
+    await page.keyboard.press("Enter");
+    for (let i=0; i<30; ++i) {
+      if (fs.existsSync(output) && fs.readFileSync(output, "utf8").endsWith(expected + "\n")) return;
+      await wait(50);
+    }
+    assert.fail("Expected " + expected + ", got " + (fs.existsSync(output) ? fs.readFileSync(output, "utf8") : "no output"));
+  };
+  try {
+    execFileSync("setxkbmap", ["-layout", "us"]);
+    await wait(350);
+    await page.click("#back-btn");
+    await page.locator("#grid .tile").filter({hasText: "Layout check"}).click();
+    await page.waitForSelector("#screen");
+    await page.click("#control");
+    await wait(200);
+    await key("KeyQ", "a");
+    await key("KeyW", "z");
+    await key("KeyA", "q");
+    await key("KeyZ", "w");
+    await key("ShiftLeft", "Shift", true);
+    await key("KeyQ", "A");
+    await key("Digit1", "1");
+    await page.dispatchEvent("#screen", "keyup", {code: "ShiftLeft", key: "Shift"});
+    await key("Digit1", "&");
+    await key("Digit0", "@");
+    await submit("azqwA1&@");
+    await page.selectOption("#keyboard", "physical");
+    await key("KeyQ", "a");
+    await submit("q");
+    await page.selectOption("#keyboard", "typed");
+    execFileSync("setxkbmap", ["-layout", "fr"]);
+    await wait(200);
+    await key("KeyA", "a");
+    await key("KeyZ", "z");
+    await key("Digit1", "1");
+    await key("Digit2", "é");
+    await key("Digit2", "@");
+    await submit("az1é@");
+    console.log("xterm AZERTY, physical keys, and live US/French host layout change OK");
+  } finally {
+    execFileSync("setxkbmap", ["-layout", "us"]);
+    term.kill();
+    if (fs.existsSync(output)) fs.unlinkSync(output);
+    fs.rmdirSync(dir);
+  }
 }
 (async () => {
   let browser, page, hostBrowser;
@@ -80,6 +140,7 @@ function start(command, args=[]) {
     cmd("close");
     await page.getByText("This window has closed.").waitFor();
     console.log("Source switch and close OK");
+    await keyboardTest(page);
     // Use a clean, disposable Chrome profile on the Xvfb desktop as a real source.
     hostBrowser = await chromium.launch({executablePath: process.env.CHROME || "/usr/bin/google-chrome",
       headless:false, chromiumSandbox:true, args:["--ozone-platform=x11"]});

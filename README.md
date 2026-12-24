@@ -15,7 +15,7 @@ Open the private link printed in the terminal. The launcher builds the native he
 
 - Choose **Windows** for a single window or **Displays** for a whole monitor. Refresh to see new windows or update previews. Search by app or title.
 - **Show on desktop** activates a minimized window or switches to its workspace. This changes what someone at the host sees.
-- Streams start in **View only**. Press **Control** to bring the window forward, then click inside it to type, drag, scroll or right-click. Press Control again to release input. The desktop keyboard layout applies.
+- Streams start in **View only**. Press **Control** to bring the window forward, then click inside it to type, drag, scroll or right-click. Press Control again to release input. The default **Typed keys** mode translates the character reported by Chrome through the host’s active XKB layout, including Shift and AltGr. Choose **Physical keys** to preserve key positions for games. A character missing from the host layout produces a notice. IME composition is unsupported.
 - Choose a maximum resolution and frame rate. The default is 1080p at up to 30 fps. Changing either restarts capture in view-only mode. The stream preserves aspect ratio, so portrait and ultrawide sources may use fewer pixels. Static sources can show 0 fps while connected.
 - Use **Sources** to switch, or **Esc** to leave full screen. Disconnect in the picker to forget the key in this browser tab.
 
@@ -67,7 +67,7 @@ This prototype targets Linux X11, an EWMH window manager and a current desktop C
 
 ## Dependencies and checks
 
-The host needs Python 3.11+ with aiohttp, wmctrl, make, a C11 compiler and pkg-config. The native dependencies are listed under `PKGS` in the Makefile. On the development machine they come from Fedora's X11 development packages, FFmpeg development libraries and libjpeg-turbo. To check a new machine, run `make` and `python3 -c 'import aiohttp'`. Confirm that `./xshare list` shows sources before connecting. For missing sources, check `DISPLAY`, `XAUTHORITY` and the window manager from the desktop session.
+The host needs Python 3.11+ with aiohttp, wmctrl, make, a C11 compiler and pkg-config. The native dependencies are listed under `PKGS` in the Makefile. On the development machine they come from Fedora's X11 development packages, FFmpeg development libraries libjpeg-turbo and libxkbcommon-devel. To check a new machine, run `make` and `python3 -c 'import aiohttp'`. Confirm that `./xshare list` shows sources before connecting. For missing sources, check `DISPLAY`, `XAUTHORITY` and the window manager from the desktop session.
 
 ```sh
 make check
@@ -75,4 +75,4 @@ tests/browser.sh
 tests/browser.sh --software
 ```
 
-The checks start isolated Xvfb displays, never the active desktop. The first command needs Xvfb, xauth, Openbox, xrandr, OpenSSL, Python Tk and Pillow. It tests authorization, view-only restrictions, capture under occlusion, HTTPS and two 4K monitors. The browser test additionally needs Node.js, the Playwright module (`npm install --no-save playwright`) and Chrome (override the path with `CHROME`). It covers an actual browser window, focus, clicks, typing, live video, resizing, restore, source switching and closure.
+The checks start isolated Xvfb displays, never the active desktop. The first command needs Xvfb, xauth, Openbox, xrandr, OpenSSL, Python Tk and Pillow. It tests authorization, view-only restrictions, capture under occlusion, HTTPS and two 4K monitors. The browser test additionally needs Node.js, xterm, setxkbmap, the Playwright module (`npm install --no-save playwright`) and Chrome (override the path with `CHROME`). It covers an actual browser window, focus, clicks, typing, live video, resizing, restore, source switching and closure.

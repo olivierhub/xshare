@@ -15,7 +15,7 @@ BASE = Path(__file__).resolve().parent
 HELPER = BASE / "xshare-capture"
 PIPE = asyncio.subprocess.PIPE
 
-# Physical keys, using the Linux evdev XKB mapping. X11 applies the host layout.
+# Physical evdev positions identify held keys even when their characters change.
 KEYS = {}
 for offset, row in (
     (9, "Escape Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8 Digit9 Digit0 Minus Equal Backspace Tab"),
@@ -84,9 +84,14 @@ async def asset(request):
 def input_command(message):
     if not isinstance(message, list) or not message:
         return None
-    if message[0] == "key" and len(message) == 3:
-        _, code, down = message
+    if message[0] == "key" and len(message) in (3, 4):
+        _, code, down = message[:3]
         if isinstance(code, str) and code in KEYS and type(down) is bool:
+            if down and len(message) == 4:
+                char = message[3]
+                if not isinstance(char, str) or len(char) != 1 or not char.isprintable():
+                    return None
+                return f"key {KEYS[code]} 1 {ord(char)}"
             return f"key {KEYS[code]} {int(down)}"
     if message[0] == "ptr" and len(message) == 5:
         _, x, y, button, down = message

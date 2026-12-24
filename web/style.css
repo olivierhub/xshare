@@ -109,9 +109,14 @@ option {background: var(--surface)}
   nav.row {gap: 22px}
   nav button {height: 57px}
   #bar {padding: 8px; gap: 3px}
+  #keyboard {max-width: 90px}
   #back-btn span,#control span,#current {display: none}
   #back-btn,#control {padding: 0 9px}
   .options {gap: 6px}
   #info {padding: 8px 10px; font-size: 11px}
+}
+@media (max-width: 440px) {
+  #bar {flex-wrap: wrap}
+  .options {flex-wrap: wrap; flex: 1; justify-content: flex-end}
 }
 #hidden-list .tile:disabled .caption::after {content: 'Hidden'}
