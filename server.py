@@ -49,17 +49,20 @@ def decode(field):
     return " ".join(bytes.fromhex(field).decode("utf-8", "replace").split())
 
 
-async def sources(pinned=None):
-    rows = (await run(HELPER, "list")).decode("ascii").splitlines()
+async def sources(pinned=None, bounds=False):
+    flags = ["bounds"] if bounds and not pinned else []
+    rows = (await run(HELPER, "list", *flags)).decode("ascii").splitlines()
     result = {}
     for row in rows:
-        xid, w, h, visible, app, title = row.split("\t")
+        xid, w, h, visible, app, title, *position = row.split("\t")
         if pinned and pinned != xid:
             continue
         label = decode(app) or "Application"
         result[xid] = dict(id=xid, kind="monitor" if xid.startswith("m") else "window",
                            app=label, name=decode(title) or label, width=int(w), height=int(h),
                            visible=visible == "1")
+        if position:
+            result[xid].update(x=int(position[0]), y=int(position[1]))
     return result
 
 
@@ -171,9 +174,10 @@ class Gateway:
         if not self.authorized(request.headers.get("Authorization", "").removeprefix("Bearer ")):
             raise web.HTTPUnauthorized()
         if request.path == "/api/sources":
-            items = await sources(self.pinned)
+            items = await sources(self.pinned, bounds=request.query.get("bounds") == "1")
             return web.json_response({"items": list(items.values()), "host": socket.gethostname(),
-                                      "viewOnly": self.view_only, "pinned": bool(self.pinned)})
+                                      "viewOnly": self.view_only, "pinned": bool(self.pinned),
+                                      "typedKeys": True})
         xid = request.match_info["xid"]
         async with self.thumbnails:
             item = (await sources(self.pinned)).get(xid)

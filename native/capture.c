@@ -64,7 +64,7 @@ static void field(const char *text) {
     }
 }
 
-static void list_sources(void) {
+static void list_sources(bool bounds) {
     int count = 0;
     XRRMonitorInfo *monitors = XRRGetMonitors(d, root, True, &count);
     for (int i = 0; i < count; ++i) {
@@ -73,6 +73,8 @@ static void list_sources(void) {
         printf("m%lu\t%d\t%d\t1", m.name, m.width, m.height);
         field("Display");
         field(name);
+        if (bounds)
+            printf("\t%d\t%d", m.x, m.y);
         putchar('\n');
         XFree(name);
     }
@@ -106,9 +108,15 @@ static void list_sources(void) {
             title = (char *)property(w, "WM_NAME", 8, &n);
         XClassHint hint = {0};
         XGetClassHint(d, w, &hint);
+        int x = 0, y = 0;
+        Window child;
+        if (bounds)
+            XTranslateCoordinates(d, w, root, 0, 0, &x, &y, &child);
         printf("0x%lx\t%d\t%d\t%d", w, attr.width, attr.height, attr.map_state == IsViewable);
         field(hint.res_class ? hint.res_class : hint.res_name);
         field(title);
+        if (bounds)
+            printf("\t%d\t%d", x, y);
         putchar('\n');
         XFree(hint.res_name);
         XFree(hint.res_class);
@@ -394,8 +402,8 @@ int main(int argc, char **argv) {
     }
     XSetErrorHandler(on_error);
     root = DefaultRootWindow(d);
-    if (argc == 2 && !strcmp(argv[1], "list")) {
-        list_sources();
+    if ((argc == 2 || argc == 3) && !strcmp(argv[1], "list")) {
+        list_sources(argc == 3 && !strcmp(argv[2], "bounds"));
         XCloseDisplay(d);
         return 0;
     }

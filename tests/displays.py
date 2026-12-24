@@ -43,10 +43,11 @@ async def check():
                 base, token = (await gateway.stdout.readline()).decode().strip().split("/#")
                 assert base == "https://127.0.0.1:18765"
                 auth = {"Authorization": "Bearer " + token}
-                async with client.get(base + "/api/sources", headers=auth, ssl=tls) as response:
+                async with client.get(base + "/api/sources?bounds=1", headers=auth, ssl=tls) as response:
                     items = (await response.json())["items"]
                 monitors = {m["name"]: m["id"] for m in items if m["kind"] == "monitor"}
                 assert set(monitors) == {"LEFT", "RIGHT"}
+                assert next(m["x"] for m in items if m["name"] == "RIGHT") == 3840
                 def move(x):
                     root.event_generate("<Motion>", x=x, y=525, warp=True)
                     root.update()

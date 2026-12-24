@@ -123,3 +123,32 @@ option {background: var(--surface)}
   .options {flex-wrap: wrap; flex: 1; justify-content: flex-end}
 }
 #hidden-list .tile:disabled .caption::after {content: 'Hidden'}
+
+/* The switcher and hit targets live above the video, outside its input path. */
+#apps-btn, #display-btn {background: #aba0ff15; color: var(--accent); flex-shrink: 0}
+#apps-btn:hover, #apps-btn[aria-expanded=true], #display-btn:hover {background: #aba0ff29}
+#display-btn span {max-width: 13vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis}
+#app-switcher {position: absolute; inset: 0; z-index: 2; background: #07070b59; padding: 10px 16px}
+#app-panel {margin-left: auto; display: flex; flex-direction: column; width: min(390px, 100%); max-height: 100%; padding: 12px; border: 1px solid #474752; border-radius: 14px; background: #1b1c22; box-shadow: 0 16px 54px #0007}
+#app-panel .entry {background: #101015; flex-shrink: 0}
+#pick-btn {flex-shrink: 0; margin: 8px 0; justify-content: flex-start; color: var(--accent)}
+#app-list {overflow-y: auto; overscroll-behavior: contain}
+#app-list button {width: 100%; height: auto; text-align: left; padding: 10px 12px; justify-content: flex-start; gap: 14px}
+#app-list button:hover {background: #b6aaff14}
+#app-list svg {color: var(--dim)}
+#app-list div {min-width: 0}
+#app-list strong, #app-list small {display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
+#app-list strong {font-weight: 500}
+#app-list small {font-size: 12px; color: var(--dim); margin-top: 3px}
+#app-status:not(:empty) {padding: 14px 10px; font-size: 14px; text-align: center}
+#pick-layer {position: absolute; inset: 0; cursor: default; background: #0002; touch-action: none}
+#pick-layer.target {cursor: pointer}
+#highlight {position: absolute; border: 3px solid var(--accent); background: #9982ff24; box-shadow: 0 0 0 100vmax #0005; pointer-events: none}
+#pick-bar {position: absolute; bottom: 14px; max-width: 95%; padding: 5px 6px 5px 14px; background: #1b1c22; border: 1px solid #474752; border-radius: 12px; box-shadow: 0 4px 24px #0005; font-size: 14px; pointer-events: none}
+#pick-bar span {overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
+#pick-bar button {pointer-events: auto; color: var(--accent); font-weight: 600; flex-shrink: 0}
+@media (max-width: 880px) {
+  #bar {flex-wrap: wrap}
+  #display-btn span {display: none}
+  #apps-btn, #display-btn {padding: 0 9px}
+}

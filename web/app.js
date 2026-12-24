@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 let key = location.hash.slice(1) || sessionStorage.getItem("xshare") || "";
 history.replaceState(null, "", "/");
 let items = [], kind = "window", viewOnly = true, selected = null;
+let typedKeys = false, previousDisplay = null, chooser = null;
 let previews, observer, toastTimer, loading = 0;
 const screenCanvas = $("screen");
 const context = screenCanvas.getContext("2d", {alpha: false});
@@ -61,6 +62,8 @@ async function refresh(activate = null) {
     sessionStorage.setItem("xshare", key);
     items = data.items;
     viewOnly = data.viewOnly;
+    typedKeys = data.typedKeys === true;
+    if (!typedKeys) notice("Restart Xshare to use the new keyboard and cursor support.");
     $("host").textContent = data.host;
     $("connected").hidden = false;
     $("monitor-tab").hidden = data.pinned;
@@ -170,15 +173,16 @@ function setControl(value) {
   const active = !!value && !viewOnly;
   send(active ? "control" : "watch");
   $("control").setAttribute("aria-pressed", active);
-  $("keyboard").hidden = !active;
+  $("keyboard").hidden = !active || !typedKeys;
   $("mode").textContent = active ? "Control on" : "View only";
   screenCanvas.classList.toggle("active", active);
   if (active) screenCanvas.focus({preventScroll: true});
 }
 function controlling() {
-  return screenCanvas.classList.contains("active") && !screenCanvas.hidden;
+  return !chooser && screenCanvas.classList.contains("active") && !screenCanvas.hidden;
 }
 function message(text, retry = "") {
+  closeChooser();
   screenCanvas.hidden = true;
   $("surface").hidden = true;
   hideCursor();
@@ -188,6 +192,7 @@ function message(text, retry = "") {
   $("retry").hidden = !retry;
   $("retry").textContent = retry;
   $("control").disabled = true;
+  $("apps-btn").disabled = true;
   $("stats").textContent = "";
 }
 function cleanup() {
@@ -254,6 +259,7 @@ function paint(s, frame) {
         $("surface").hidden = false;
         $("message").hidden = true;
         $("control").disabled = viewOnly;
+        $("apps-btn").disabled = false;
         fit();
       }
       context.drawImage(frame, 0, 0);
@@ -347,10 +353,19 @@ function connect(jpeg = !("VideoDecoder" in window)) {
   };
 }
 
-function openSource(item) {
+function openSource(item, fromDisplay = null) {
   ++loading;
   stopPreviews();
+  closeChooser();
   selected = item;
+  previousDisplay = fromDisplay;
+  $("apps-btn").hidden = item.kind !== "monitor";
+  $("display-btn").hidden = !fromDisplay;
+  if (fromDisplay) {
+    $("display-btn").querySelector("span").textContent = fromDisplay.name;
+    $("display-btn").title = "Return to " + fromDisplay.name;
+    $("display-btn").setAttribute("aria-label", $("display-btn").title);
+  }
   $("current").textContent = item.name;
   $("control").hidden = viewOnly;
   page("viewer");
@@ -360,10 +375,15 @@ $("back-btn").onclick = () => {
   cleanup();
   message("");
   selected = null;
+  previousDisplay = null;
   page("picker");
   refresh();
 };
-$("control").onclick = () => setControl(!controlling());
+$("display-btn").onclick = () => openSource(previousDisplay);
+$("control").onclick = () => {
+  closeChooser();
+  setControl(!controlling());
+};
 $("retry").onclick = async () => {
   if (session?.paused && !viewOnly) {
     try { await api("restore/" + selected.id, {method: "POST"}); }
@@ -376,6 +396,133 @@ $("fullscreen").onclick = async () => {
     await $("viewer").requestFullscreen();
     if (controlling()) screenCanvas.focus();
   } catch { notice("Full screen is unavailable."); }
+};
+
+// Display switcher. Keep the stream live while browsing and never send a
+// selection click to the host. A source change always starts in view-only mode.
+function closeChooser() {
+  if (!chooser) return;
+  chooser.request.abort();
+  chooser = null;
+  $("apps-btn").setAttribute("aria-expanded", "false");
+  $("app-switcher").hidden = $("pick-layer").hidden = $("pick-bar").hidden = true;
+  $("app-list").replaceChildren();
+  if (controlling()) screenCanvas.focus({preventScroll: true});
+}
+
+async function chooseWindow(item) {
+  const state = chooser;
+  if (!state || state.busy) return;
+  state.busy = true;
+  const {signal} = state.request;
+  try {
+    if (!item.visible) {
+      if (viewOnly) return;
+      $("app-status").textContent = "Restoring window…";
+      await api("restore/" + item.id, {method: "POST", signal});
+      await new Promise(resolve => setTimeout(resolve, 450));
+    }
+    const data = await (await api("sources", {signal})).json();
+    if (chooser !== state) return;
+    const target = data.items.find(w => w.id === item.id && w.visible);
+    if (!target) throw new Error("Window unavailable");
+    openSource(target, selected);
+  } catch {
+    if (chooser !== state) return;
+    closeChooser();
+    notice("That window is unavailable. Reopen Apps to refresh the list.");
+  }
+}
+
+function showApps() {
+  const query = $("app-search").value.trim().toLowerCase();
+  const matches = chooser.windows.filter(w => (w.app + " " + w.name).toLowerCase().includes(query));
+  $("app-list").replaceChildren();
+  $("app-status").textContent = matches.length ? "" : "No matching windows.";
+  for (const w of matches) {
+    const row = document.createElement("button");
+    const text = document.createElement("div");
+    const name = document.createElement("strong");
+    const label = document.createElement("small");
+    name.textContent = w.name;
+    label.textContent = w.app + "  ·  " + (w.visible ? w.width + " × " + w.height :
+      viewOnly ? "Hidden" : "Show on desktop");
+    row.title = w.name;
+    row.disabled = !w.visible && viewOnly;
+    row.onclick = () => chooseWindow(w);
+    text.append(name, label);
+    row.append($("apps-btn").querySelector("svg").cloneNode(true), text);
+    $("app-list").append(row);
+  }
+}
+
+$("apps-btn").onclick = async () => {
+  if (chooser) return closeChooser();
+  send("release");
+  const state = chooser = {request: new AbortController(), windows: []};
+  $("apps-btn").setAttribute("aria-expanded", "true");
+  $("app-switcher").hidden = false;
+  $("app-search").value = "";
+  $("app-search").focus();
+  $("app-status").textContent = "Looking for windows…";
+  $("pick-btn").disabled = true;
+  try {
+    const data = await (await api("sources?bounds=1", {signal: state.request.signal})).json();
+    if (chooser !== state) return;
+    state.display = data.items.find(i => i.id === selected.id);
+    // The source list is in front-to-back X11 stacking order.
+    state.windows = data.items.filter(i => i.kind === "window");
+    $("pick-btn").disabled = state.display?.x == null || !state.windows.some(w => w.visible);
+    showApps();
+  } catch {
+    if (chooser === state) $("app-status").textContent = "Could not load windows. Try reopening Apps.";
+  }
+};
+$("app-search").oninput = showApps;
+$("app-search").onkeydown = event => {
+  if (event.key === "Enter") $("app-list").querySelector("button:enabled")?.click();
+};
+$("app-switcher").onclick = event => {
+  if (event.target === $("app-switcher")) closeChooser();
+};
+$("pick-btn").onclick = () => {
+  $("app-switcher").hidden = true;
+  $("pick-layer").hidden = $("pick-bar").hidden = false;
+  highlight(null);
+  $("cancel-pick").focus({preventScroll: true});
+};
+$("cancel-pick").onclick = closeChooser;
+document.addEventListener("keydown", event => {
+  if (chooser && event.key === "Escape") {
+    event.preventDefault();
+    closeChooser();
+  }
+});
+function targetAt(event) {
+  const rect = $("pick-layer").getBoundingClientRect();
+  const d = chooser.display;
+  const x = d.x + (event.clientX - rect.left) * d.width / rect.width;
+  const y = d.y + (event.clientY - rect.top) * d.height / rect.height;
+  return chooser.windows.find(w => w.visible && x >= w.x && y >= w.y &&
+    x < w.x + w.width && y < w.y + w.height);
+}
+function highlight(w) {
+  const box = $("highlight");
+  box.hidden = !w;
+  $("pick-layer").classList.toggle("target", !!w);
+  $("pick-bar").querySelector("span").textContent = w ? w.name : "Click a window";
+  if (!w) return;
+  const d = chooser.display;
+  box.style.left = 100 * (w.x - d.x) / d.width + "%";
+  box.style.top = 100 * (w.y - d.y) / d.height + "%";
+  box.style.width = 100 * w.width / d.width + "%";
+  box.style.height = 100 * w.height / d.height + "%";
+}
+$("pick-layer").onpointermove = event => highlight(targetAt(event));
+$("pick-layer").onpointerleave = () => highlight(null);
+$("pick-layer").onclick = event => {
+  const target = targetAt(event);
+  if (target) chooseWindow(target);
 };
 
 const clamp = f => Math.max(0, Math.min(65535, Math.floor(f * 65536)));
@@ -406,7 +553,7 @@ screenCanvas.onkeydown = screenCanvas.onkeyup = event => {
   event.preventDefault();
   const down = event.type === "keydown";
   const message = ["key", event.code, down];
-  if ($("keyboard").value === "typed") {
+  if (typedKeys && $("keyboard").value === "typed") {
     // Let the host choose its own level-three modifier for AltGr characters.
     if (event.key === "AltGraph") return;
     if (down && [...event.key].length === 1 && !event.code.startsWith("Numpad")) {

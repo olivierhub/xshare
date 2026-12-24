@@ -58,6 +58,10 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([x["id"] for x in data["items"]], [self.window])
             self.assertTrue(data["viewOnly"])
             self.assertEqual(response.headers["Cache-Control"], "no-store")
+        async with self.client.get("/api/sources?bounds=1", headers=AUTH) as response:
+            data = await response.json()
+            self.assertEqual([x["id"] for x in data["items"]], [self.window])
+            self.assertNotIn("x", data["items"][0])
         async with self.client.post("/api/restore/" + self.window, headers=AUTH) as response:
             self.assertEqual(response.status, 403)
         with self.assertRaises(WSServerHandshakeError):
