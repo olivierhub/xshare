@@ -3,9 +3,10 @@ const $ = id => document.getElementById(id);
 let key = location.hash.slice(1) || sessionStorage.getItem("xshare") || "";
 history.replaceState(null, "", "/");
 let items = [], kind = "window", viewOnly = true, selected = null;
-let typedKeys = false, previousDisplay = null, chooser = null;
+let typedKeys = false, clientLayout = false, previousDisplay = null, chooser = null;
 let previews, observer, toastTimer, loading = 0;
 const screenCanvas = $("screen");
+const clientText = $("client-text");
 const context = screenCanvas.getContext("2d", {alpha: false});
 
 function page(name) {
@@ -63,7 +64,9 @@ async function refresh(activate = null) {
     items = data.items;
     viewOnly = data.viewOnly;
     typedKeys = data.typedKeys === true;
-    if (!typedKeys) notice("Restart Xshare to use the new keyboard and cursor support.");
+    clientLayout = data.clientLayout === true;
+    $("keyboard").options[0].text = clientLayout ? "Client layout" : "Typed keys";
+    if (!clientLayout && !viewOnly) notice("Restart Xshare to enable client keyboard layout support.");
     $("host").textContent = data.host;
     $("connected").hidden = false;
     $("monitor-tab").hidden = data.pinned;
@@ -169,6 +172,11 @@ function send(data) {
   if (session?.ws.readyState === WebSocket.OPEN) session.ws.send(data);
 }
 
+function focusKeyboard() {
+  clientText.disabled = !clientLayout || $("keyboard").value !== "typed";
+  screenCanvas.tabIndex = clientText.disabled ? 0 : -1;
+  (clientText.disabled ? screenCanvas : clientText).focus({preventScroll: true});
+}
 function setControl(value) {
   const active = !!value && !viewOnly;
   send(active ? "control" : "watch");
@@ -176,7 +184,12 @@ function setControl(value) {
   $("keyboard").hidden = !active || !typedKeys;
   $("mode").textContent = active ? "Control on" : "View only";
   screenCanvas.classList.toggle("active", active);
-  if (active) screenCanvas.focus({preventScroll: true});
+  if (active) focusKeyboard();
+  else {
+    clientText.disabled = true;
+    screenCanvas.tabIndex = 0;
+    resetKeyboard();
+  }
 }
 function controlling() {
   return !chooser && screenCanvas.classList.contains("active") && !screenCanvas.hidden;
@@ -342,7 +355,7 @@ function connect(jpeg = !("VideoDecoder" in window)) {
       setControl(false);
       notice("Input paused. Enable Control to bring this window forward.");
     } else if (event.data === "unmapped") {
-      notice("This character is unavailable in the desktop's current keyboard layout.");
+      notice("The desktop couldn't enter this character.");
     }
   };
   ws.onclose = event => {
@@ -394,7 +407,7 @@ $("quality").onchange = $("rate").onchange = () => connect();
 $("fullscreen").onclick = async () => {
   try {
     await $("viewer").requestFullscreen();
-    if (controlling()) screenCanvas.focus();
+    if (controlling()) focusKeyboard();
   } catch { notice("Full screen is unavailable."); }
 };
 
@@ -407,7 +420,7 @@ function closeChooser() {
   $("apps-btn").setAttribute("aria-expanded", "false");
   $("app-switcher").hidden = $("pick-layer").hidden = $("pick-bar").hidden = true;
   $("app-list").replaceChildren();
-  if (controlling()) screenCanvas.focus({preventScroll: true});
+  if (controlling()) focusKeyboard();
 }
 
 async function chooseWindow(item) {
@@ -458,7 +471,7 @@ function showApps() {
 
 $("apps-btn").onclick = async () => {
   if (chooser) return closeChooser();
-  send("release");
+  releaseInputs();
   const state = chooser = {request: new AbortController(), windows: []};
   $("apps-btn").setAttribute("aria-expanded", "true");
   $("app-switcher").hidden = false;
@@ -538,7 +551,8 @@ screenCanvas.onpointerdown = screenCanvas.onpointerup = event => {
   event.preventDefault();
   const down = event.type === "pointerdown";
   if (down) {
-    screenCanvas.focus();
+    focusKeyboard();
+    forwardModifiers();
     screenCanvas.setPointerCapture(event.pointerId);
   }
   pointer(event, [1, 2, 3, 8, 9][event.button] || 0, down);
@@ -546,8 +560,91 @@ screenCanvas.onpointerdown = screenCanvas.onpointerup = event => {
 screenCanvas.onwheel = event => {
   if (!controlling()) return;
   event.preventDefault();
+  forwardModifiers();
   pointer(event, event.deltaY < 0 ? 4 : 5, true);
 };
+
+// Keep modifiers local until a shortcut, navigation key or mouse action needs
+// them. In particular Windows can report Ctrl + right Alt before an AltGr key.
+const modifiers = new Set(), forwarded = new Set();
+let composing = false, lastComposition = null, deadKey = false;
+function resetKeyboard() {
+  modifiers.clear();
+  forwarded.clear();
+  composing = deadKey = false;
+  lastComposition = null;
+  clientText.value = "";
+}
+function releaseInputs() {
+  resetKeyboard();
+  send("release");
+}
+function forwardModifiers() {
+  for (const code of modifiers) {
+    if (forwarded.has(code)) continue;
+    send(JSON.stringify(["key", code, true]));
+    forwarded.add(code);
+  }
+}
+function commitText(text) {
+  clientText.value = "";
+  deadKey = false;
+  if (!text || !controlling() || document.activeElement !== clientText) return;
+  for (const code of modifiers) {
+    if (forwarded.delete(code)) send(JSON.stringify(["key", code, false]));
+  }
+  const chars = [...text.normalize("NFC")];
+  for (let i = 0; i < chars.length; i += 64)
+    send(JSON.stringify(["text", chars.slice(i, i + 64).join("")]));
+}
+// Let the browser's native input method resolve dead keys and preedit text.
+// Chrome may deliver the final input before or after compositionend.
+clientText.oncompositionstart = () => { composing = true; };
+clientText.oncompositionend = event => {
+  if (!composing) return;
+  composing = false;
+  lastComposition = event.data;
+  commitText(event.data);
+};
+clientText.onpaste = clientText.ondrop = event => event.preventDefault();
+clientText.oninput = event => {
+  if (composing || event.isComposing) return;
+  const text = event.data ?? clientText.value;
+  clientText.value = "";
+  if (text !== lastComposition) commitText(text);
+  lastComposition = null;
+};
+clientText.onkeydown = event => {
+  if (!controlling()) return;
+  lastComposition = null;
+  const {code, key} = event;
+  if (/^(Control|Alt|Meta|Shift)(Left|Right)$/.test(code)) {
+    modifiers.add(code);
+    return;
+  }
+  if (key === "Dead") deadKey = true;
+  if (key === "Dead" || key === "Process" || event.keyCode === 229 ||
+      composing || event.isComposing || key === "CapsLock") return;
+  const printable = [...key].length === 1;
+  const altGr = event.getModifierState("AltGraph") ||
+    (event.ctrlKey && event.altKey && modifiers.has("AltRight"));
+  if (printable && (deadKey || (!event.ctrlKey && !event.altKey && !event.metaKey))) return;
+  event.preventDefault();
+  if (printable && altGr) return commitText(key);
+  deadKey = false;
+  if (forwarded.has(code)) return;
+  forwardModifiers();
+  const message = ["key", code, true];
+  if (printable) message.push(key);
+  send(JSON.stringify(message));
+  forwarded.add(code);
+};
+clientText.onkeyup = event => {
+  modifiers.delete(event.code);
+  if (forwarded.delete(event.code)) send(JSON.stringify(["key", event.code, false]));
+};
+
+// Physical keys and compatibility with gateways predating text input.
 screenCanvas.onkeydown = screenCanvas.onkeyup = event => {
   if (!controlling()) return;
   event.preventDefault();
@@ -563,11 +660,10 @@ screenCanvas.onkeydown = screenCanvas.onkeyup = event => {
   if (!event.repeat || message.length === 4) send(JSON.stringify(message));
 };
 $("keyboard").onchange = () => {
-  send("release");
-  screenCanvas.focus();
+  releaseInputs();
+  if (controlling()) focusKeyboard();
 };
-screenCanvas.onblur = screenCanvas.onpointercancel = () => send("release");
-window.onblur = () => send("release");
+clientText.onblur = screenCanvas.onblur = screenCanvas.onpointercancel = window.onblur = releaseInputs;
 window.onpagehide = cleanup;
 
 if (key) refresh();

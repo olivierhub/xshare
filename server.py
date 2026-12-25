@@ -8,6 +8,7 @@ import secrets
 import socket
 import ssl
 import sys
+import unicodedata
 
 from aiohttp import web, WSMsgType
 
@@ -86,6 +87,11 @@ async def asset(request):
 
 def input_command(message):
     if not isinstance(message, list) or not message:
+        return None
+    if message[0] == "text" and len(message) == 2:
+        value = message[1]
+        if isinstance(value, str) and 0 < len(value) <= 64 and value.isprintable():
+            return "\n".join(f"text {ord(c)}" for c in unicodedata.normalize("NFC", value))
         return None
     if message[0] == "key" and len(message) in (3, 4):
         _, code, down = message[:3]
@@ -177,7 +183,7 @@ class Gateway:
             items = await sources(self.pinned, bounds=request.query.get("bounds") == "1")
             return web.json_response({"items": list(items.values()), "host": socket.gethostname(),
                                       "viewOnly": self.view_only, "pinned": bool(self.pinned),
-                                      "typedKeys": True})
+                                      "typedKeys": True, "clientLayout": True})
         xid = request.match_info["xid"]
         async with self.thumbnails:
             item = (await sources(self.pinned)).get(xid)

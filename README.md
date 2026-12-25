@@ -16,7 +16,8 @@ Open the private link printed in the terminal. The launcher builds the native he
 - Choose **Windows** for a single window or **Displays** for a whole monitor. Refresh to see new windows or update previews. Search by app or title.
 - While viewing a display, open **Apps** and search by title, or choose **Pick on display** and click a highlighted window. The picker uses the desktop stacking order. Selection clicks stay in the browser. **Esc** cancels picking. The display button next to the window title returns to the previous monitor. Switching sources starts in view-only mode.
 - **Show on desktop** activates a minimized window or switches to its workspace. This changes what someone at the host sees.
-- Streams start in **View only**. Press **Control** to bring the window forward, then click inside it to type, drag, scroll or right-click. Press Control again to release input. The default **Typed keys** mode translates the character reported by Chrome through the host’s active XKB layout, including Shift and AltGr. Choose **Physical keys** to preserve key positions for games. A character missing from the host layout produces a notice. IME composition is unsupported.
+- Streams start in **View only**. Press **Control** to bring the window forward, then click inside it to type, drag, scroll or right-click. Press Control again to release input.
+- **Client layout** is the default. Type as you would in a local Chrome text field. On French AZERTY, press the dead `^` key followed by Space for `^`, or by `e` for `ê`. Chrome finishes composing text locally. Xshare sends shortcuts and navigation as key events. For games that depend on key positions or holding a letter down, choose **Physical keys**.
 - Choose a maximum resolution and frame rate. The default is 1080p at up to 30 fps. Changing either restarts capture in view-only mode. The stream preserves aspect ratio, so portrait and ultrawide sources may use fewer pixels. Static sources can show 0 fps while connected.
 - Use **Sources** to switch, or **Esc** to leave full screen. Disconnect in the picker to forget the key in this browser tab.
 
@@ -62,6 +63,7 @@ The Python gateway uses aiohttp to serve local HTML, CSS and JavaScript. No exte
 - FFmpeg scales and encodes H.264 with NVENC when available, then tries libx264. Use `--software` to skip NVENC. Chrome decodes with [WebCodecs](https://developer.mozilla.org/en-US/docs/Web/API/VideoDecoder) using [Annex B frames](https://www.w3.org/TR/webcodecs-avc-codec-registration/). JPEG is the compatibility fallback. The status bar reports the active encoder, dimensions and measured video traffic.
 - XFixes supplies the host cursor image, transparency and hotspot. A separate overlay follows the pointer at the scale of the window or display, even if the video is idle. The host cursor disappears outside the source and when another window covers the pointer. Games that draw a pointer into their own frames can send a transparent hardware cursor.
 - XTest sends mouse and keyboard events. A covered click or loss of keyboard focus can pause control. Enable **Control** again to raise the source.
+- The XTEST virtual keyboard can have a different layout from the physical keyboard. For committed text, Xshare looks up each character on the virtual device, including Shift and AltGr levels. If a symbol is missing, it temporarily assigns an unused keycode on that device. This can be visible on the shared X11 master keyboard. Xshare leaves physical keyboard maps alone and clears its unchanged assignments when control is released, the viewer loses focus or the stream ends. A forced worker kill can prevent cleanup. Support for unusual characters depends on available keycodes and the receiving application. Xshare reports when it cannot map a character.
 
 ### Scope
 
@@ -69,7 +71,7 @@ This prototype targets Linux X11, an EWMH window manager and a current desktop C
 
 ## Dependencies and checks
 
-The host needs Python 3.11+ with aiohttp, wmctrl, make, a C11 compiler and pkg-config. The native dependencies are listed under `PKGS` in the Makefile. On the development machine they come from Fedora's X11 development packages, FFmpeg development libraries libjpeg-turbo and libxkbcommon-devel. To check a new machine, run `make` and `python3 -c 'import aiohttp'`. Confirm that `./xshare list` shows sources before connecting. For missing sources, check `DISPLAY`, `XAUTHORITY` and the window manager from the desktop session.
+The host needs Python 3.11+ with aiohttp, wmctrl, make, a C11 compiler and pkg-config. The native dependencies are listed under `PKGS` in the Makefile. On the development machine they come from Fedora's X11 development packages (including `libXi-devel`), FFmpeg development libraries, libjpeg-turbo and libxkbcommon-devel. To check a new machine, run `make` and `python3 -c 'import aiohttp'`. Confirm that `./xshare list` shows sources before connecting. For missing sources, check `DISPLAY`, `XAUTHORITY` and the window manager from the desktop session.
 
 ```sh
 make check
@@ -77,4 +79,4 @@ tests/browser.sh
 tests/browser.sh --software
 ```
 
-The checks start isolated Xvfb displays, never the active desktop. The first command needs Xvfb, xauth, Openbox, xrandr, OpenSSL, Python Tk and Pillow. It tests authorization, view-only restrictions, capture under occlusion, HTTPS and two 4K monitors. The browser test additionally needs Node.js, xterm, setxkbmap, the Playwright module (`npm install --no-save playwright`) and Chrome (override the path with `CHROME`). It covers an actual browser window, focus, clicks, typing, live video, resizing, restore, source switching and closure.
+The checks run on isolated Xvfb displays. The first command needs Xvfb, xauth, Openbox, xrandr, OpenSSL, Python Tk and Pillow. It tests authorization, view-only restrictions, capture under occlusion, HTTPS and two 4K monitors. The browser test additionally needs Node.js, xterm, setxkbmap, xinput, xkbcomp, the Playwright module (`npm install --no-save playwright`) and Chrome (override the path with `CHROME`). It covers an actual browser window, focus, clicks, typing, live video, resizing, restore, source switching and closure. A second Xvfb runs a French Linux Chrome client for the dead key and AltGr tests. Windows-style AltGr events are simulated.

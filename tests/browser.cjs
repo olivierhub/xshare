@@ -6,62 +6,102 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const children = [];
+// Exceeds both the spare keycode pool and the 64-character message size.
+const accents = "éèàçùâêîôûÉÈÀÇÙÂÊÎÔÛœŒëïüÿ".repeat(3);
 function start(command, args=[]) {
   const proc = spawn(command, args, {stdio:["pipe","pipe","inherit"]});
   children.push(proc);
   return proc;
 }
-async function keyboardTest(page) {
+async function keyboardTest(page, url) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xshare-keys-"));
   const output = path.join(dir, "typed");
   const term = start("xterm", ["-u8", "-T", "Layout check", "-e", "python3", "-c",
     "import sys\nfor line in sys.stdin:\n with open(sys.argv[1], 'a') as f: f.write(line)", output]);
-  // Dispatch Chrome's AZERTY key/code pairs independently of the test runner's layout.
-  const key = async (code, key, hold = false) => {
-    await page.dispatchEvent("#screen", "keydown", {code, key});
-    if (!hold) await page.dispatchEvent("#screen", "keyup", {code, key});
-  };
-  const submit = async expected => {
-    await page.keyboard.press("Enter");
-    for (let i=0; i<30; ++i) {
-      if (fs.existsSync(output) && fs.readFileSync(output, "utf8").endsWith(expected + "\n")) return;
+  let expected = "";
+  const checkLine = async line => {
+    expected += line + "\n";
+    for (let i=0; i<90; ++i) {
+      if (fs.existsSync(output) && fs.readFileSync(output, "utf8") === expected) return;
       await wait(50);
     }
-    assert.fail("Expected " + expected + ", got " + (fs.existsSync(output) ? fs.readFileSync(output, "utf8") : "no output"));
+    assert.equal(fs.existsSync(output) && fs.readFileSync(output, "utf8"), expected);
   };
+  const submit = async line => {
+    await page.keyboard.press("Enter");
+    await checkLine(line);
+    assert(await page.isHidden("#notice"), await page.textContent("#notice"));
+  };
+  const device = name => execFileSync("xinput", ["list", "--id-only", name], {encoding:"utf8"}).trim();
+  const map = id => execFileSync("xkbcomp", ["-i", id, "-xkb", process.env.DISPLAY, "-"], {encoding:"utf8"});
   try {
     execFileSync("setxkbmap", ["-layout", "us"]);
+    const real = device("Xvfb keyboard"), virtual = device("Virtual core XTEST keyboard");
+    execFileSync("setxkbmap", ["-device", real, "-layout", "fr"]);
+    const french = map(real), us = map(virtual);
+    assert(french.includes("eacute") && !us.includes("eacute"));
     await wait(350);
+    execFileSync("xvfb-run", ["-a", "-s", "-screen 0 1400x950x24 -noreset -nolisten tcp",
+      "sh", "-c", 'CLIENT_TEST="$DISPLAY" node tests/client-keyboard.cjs'],
+      {env:{...process.env, XSHARE_URL:url}, stdio:"inherit"});
+    await checkLine("A2aéz^ê@€{[\\|]}~#");
+    assert(map(real) === french, "Physical keyboard map changed");
+    assert(map(virtual) === us, "Virtual keyboard map was not restored on disconnect");
+    console.log("Linux Chrome AZERTY to xterm, dead keys, AltGr and split XKB maps OK");
+
     await page.click("#back-btn");
     await page.click("#window-tab");
     await page.locator("#grid .tile").filter({hasText: "Layout check"}).click();
     await page.waitForSelector("#screen");
     await page.click("#control");
     await wait(200);
-    await key("KeyQ", "a");
-    await key("KeyW", "z");
-    await key("KeyA", "q");
-    await key("KeyZ", "w");
-    await key("ShiftLeft", "Shift", true);
-    await key("KeyQ", "A");
-    await key("Digit1", "1");
-    await page.dispatchEvent("#screen", "keyup", {code: "ShiftLeft", key: "Shift"});
-    await key("Digit1", "&");
-    await key("Digit0", "@");
-    await submit("azqwA1&@");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "client-text");
+    await page.keyboard.type("azqwA1&@");
+    await page.keyboard.insertText("éèàçùÉé");
+    await submit("azqwA1&@éèàçùÉé");
+    // Windows-style AltGr can arrive as Ctrl + AltRight. Send the actual
+    // browser event sequence and ensure no Ctrl shortcut leaks to xterm.
+    await page.keyboard.down("ControlLeft");
+    await page.keyboard.down("AltRight");
+    for (const [code,key] of [["Digit0","@"],["KeyE","€"],["Digit4","{"]]) {
+      for (const type of ["keydown","keyup"])
+        await page.dispatchEvent("#client-text", type, {code,key,ctrlKey:true,altKey:true});
+    }
+    await page.keyboard.up("AltRight");
+    await page.keyboard.up("ControlLeft");
+    await page.keyboard.press("a");
+    await submit("@€{a");
+    await page.evaluate(() => {
+      const field = document.activeElement;
+      const compose = (type, data) => field.dispatchEvent(new CompositionEvent(type, {data}));
+      const input = (data, isComposing) => field.dispatchEvent(new InputEvent("input",
+        {data, isComposing, inputType:"insertCompositionText"}));
+      compose("compositionstart", "");
+      input("e", true);
+      compose("compositionend", "e\u0302");
+      input("e\u0302", false);
+      compose("compositionstart", "");
+      input("x", true);
+      compose("compositionend", ""); // cancelled
+    });
+    await submit("ê");
+    await page.keyboard.type("discard");
+    await page.keyboard.press("Control+u");
+    await page.keyboard.type("keep");
+    await submit("keep");
+    await page.keyboard.insertText(accents);
+    await submit(accents);
     await page.selectOption("#keyboard", "physical");
-    await key("KeyQ", "a");
+    await page.dispatchEvent("#screen", "keydown", {code:"KeyQ", key:"a"});
+    await page.dispatchEvent("#screen", "keyup", {code:"KeyQ", key:"a"});
     await submit("q");
+    assert(map(real) === french && map(virtual) === us, "Maps changed after mode switch");
     await page.selectOption("#keyboard", "typed");
     execFileSync("setxkbmap", ["-layout", "fr"]);
     await wait(200);
-    await key("KeyA", "a");
-    await key("KeyZ", "z");
-    await key("Digit1", "1");
-    await key("Digit2", "é");
-    await key("Digit2", "@");
-    await submit("az1é@");
-    console.log("xterm AZERTY, physical keys, and live US/French host layout change OK");
+    await page.keyboard.insertText("az1é@€^ê");
+    await submit("az1é@€^ê");
+    console.log("Windows-style AltGr, composition, shortcuts, physical keys and layout change OK");
   } finally {
     execFileSync("setxkbmap", ["-layout", "us"]);
     term.kill();
@@ -167,13 +207,18 @@ async function keyboardTest(page) {
     cmd("close");
     await page.getByText("This window has closed.").waitFor();
     console.log("Source switch and close OK");
-    await keyboardTest(page);
+    await keyboardTest(page, url);
     // Use a clean, disposable Chrome profile on the Xvfb desktop as a real source.
     hostBrowser = await chromium.launch({executablePath: process.env.CHROME || "/usr/bin/google-chrome",
       headless:false, chromiumSandbox:true, args:["--ozone-platform=x11"]});
     const hostPage = await hostBrowser.newPage({viewport:{width:1080,height:720}});
     hostPage.setDefaultTimeout(5000);
     await hostPage.setContent('<title>Jade sample</title><body style="background:#00bf88"><input style="position:fixed;left:40%;top:40%;width:20%;height:20%;background:#00bf88">');
+    // The browser can finish loading the page before Openbox publishes its window.
+    for (let i=0; i<50; ++i) {
+      if (execFileSync("./xshare-capture", ["list"], {encoding:"utf8"}).includes(Buffer.from("Jade sample").toString("hex"))) break;
+      await wait(50);
+    }
     await page.click("#back-btn");
     await page.locator("#grid .tile").filter({hasText: /chrome|chromium/i}).click();
     await page.waitForFunction(() => {
@@ -185,7 +230,17 @@ async function keyboardTest(page) {
     await wait(300);
     await page.click("#screen");
     await page.keyboard.type("hello");
-    await hostPage.waitForFunction(() => document.querySelector("input").value === "hello");
+    await page.keyboard.insertText("éÉê@€");
+    await hostPage.waitForFunction(() => document.querySelector("input").value === "helloéÉê@€");
+    await page.keyboard.down("ControlLeft");
+    for (const type of ["keydown", "keyup"])
+      await page.dispatchEvent("#client-text", type, {code:"KeyQ", key:"a", ctrlKey:true});
+    await page.keyboard.up("ControlLeft");
+    await page.keyboard.insertText("été");
+    await hostPage.waitForFunction(() => document.querySelector("input").value === "été");
+    await page.keyboard.insertText(accents);
+    await hostPage.waitForFunction(text => document.querySelector("input").value === text, "été" + accents)
+      .catch(async () => assert.equal(await hostPage.inputValue("input"), "été" + accents));
     console.log("Chrome to Chrome video and typing OK");
     // Change the X cursor without moving the mouse. Neither the graphic nor
     // the hotspot is part of the window pixmap or of a video frame.

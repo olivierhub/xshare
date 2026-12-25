@@ -17,6 +17,14 @@ TOKEN = "only-used-on-the-test-display"
 AUTH = {"Authorization": "Bearer " + TOKEN}
 
 
+class InputTest(unittest.TestCase):
+    def test_committed_text(self):
+        self.assertEqual(server.input_command(["text", "e\u0301^€"]), "text 233\ntext 94\ntext 8364")
+        for value in (None, 42, False, [], "", "\n", "a\x00b", "a" * 65, "\ud800"):
+            self.assertIsNone(server.input_command(["text", value]))
+        self.assertIsNone(server.input_command(["text", "a", "b"]))
+
+
 class SmokeTest(unittest.IsolatedAsyncioTestCase):
     async def start(self, *args):
         process = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE,
@@ -57,6 +65,7 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
             data = await response.json()
             self.assertEqual([x["id"] for x in data["items"]], [self.window])
             self.assertTrue(data["viewOnly"])
+            self.assertTrue(data["clientLayout"])
             self.assertEqual(response.headers["Cache-Control"], "no-store")
         async with self.client.get("/api/sources?bounds=1", headers=AUTH) as response:
             data = await response.json()
@@ -93,7 +102,7 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
         await ws.send_str("control")
         await asyncio.sleep(.2)
         for event in [["ptr", 5, 5, 1, True], ["ptr", 5, 5, 1, False],
-                      ["key", "KeyA", True], ["key", "KeyA", False]]:
+                      ["key", "KeyA", True], ["key", "KeyA", False], ["text", "é"]]:
             await ws.send_json(event)
         await asyncio.sleep(.2)
         top = next(i for i in (await server.sources()).values() if i["kind"] == "window")

@@ -100,7 +100,7 @@
       <button id="display-btn" hidden><svg><use href="#display"/></svg><span></span></button>
       <div class="row options">
         <select id="keyboard" title="Keyboard mapping" aria-label="Keyboard mapping" hidden>
-          <option value="typed">Typed keys</option><option value="physical">Physical keys</option>
+          <option value="typed">Client layout</option><option value="physical">Physical keys</option>
         </select>
         <select id="quality" title="Maximum resolution" aria-label="Maximum resolution">
           <option value="720">720p</option><option value="1080" selected>1080p</option>
@@ -114,6 +114,8 @@
       </div>
     </div>
     <div id="stage">
+      <textarea id="client-text" disabled tabindex="-1" aria-label="Remote keyboard input"
+        spellcheck="false" autocorrect="off" autocomplete="off" autocapitalize="off"></textarea>
       <div id="surface" hidden>
         <canvas tabindex="0" id="screen" hidden aria-label="Remote view"></canvas>
         <canvas id="cursor" hidden aria-hidden="true"></canvas>
