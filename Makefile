@@ -1,4 +1,4 @@
-PKGS = x11 xi xcomposite xext xdamage xfixes xrandr xtst xkbcommon libavcodec libavutil libswscale libturbojpeg
+PKGS = x11 xi xcomposite xext xdamage xfixes xrandr xres xrender xtst xkbcommon libavcodec libavutil libswscale libturbojpeg
 CFLAGS ?= -O2 -g
 xshare-capture: $(wildcard native/*.c native/*.h)
 	$(CC) -std=c11 -D_POSIX_C_SOURCE=200809L $(CFLAGS) -Wall -Wextra $(shell pkg-config --cflags $(PKGS)) native/*.c -o $@ $(shell pkg-config --libs $(PKGS))

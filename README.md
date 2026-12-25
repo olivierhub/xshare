@@ -13,14 +13,34 @@ cd ~/Devel2/xshare
 
 Open the private link printed in the terminal. The launcher builds the native helper when needed. It starts a foreground service on `127.0.0.1:8765`. **Ctrl+C** closes the service and invalidates the access key. A restart generates a new key.
 
-- Choose **Windows** for a single window or **Displays** for a whole monitor. Refresh to see new windows or update previews. Search by app or title.
+- Choose **Windows** for a single window or **Displays** for a whole monitor. Refresh to see new windows or update previews. On a multi-monitor desktop, the picker and **Apps** list show the display containing the largest part of each visible window. Search by app, title or display name.
 - While viewing a display, open **Apps** and search by title, or choose **Pick on display** and click a highlighted window. The picker uses the desktop stacking order. Selection clicks stay in the browser. **Esc** cancels picking. The display button next to the window title returns to the previous monitor. Switching sources starts in view-only mode.
 - **Show on desktop** activates a minimized window or switches to its workspace. This changes what someone at the host sees.
 - Streams start in **View only**. Press **Control** to bring the window forward, then click inside it to type, drag, scroll or right-click. Press Control again to release input.
 - **Client layout** is the default. Type as you would in a local Chrome text field. On French AZERTY, press the dead `^` key followed by Space for `^`, or by `e` for `ê`. Chrome finishes composing text locally. Xshare sends shortcuts and navigation as key events. For games that depend on key positions or holding a letter down, choose **Physical keys**.
 - With **Control** on, the **Cursor** menu in the bottom bar changes how the pointer appears. The setting applies immediately. Choose a mode before entering full screen or press **Esc** to show the controls again.
+- Use **HUD** to overlay live stream statistics, including in full screen. Click it again to hide the overlay.
+- Click **App sound** to hear the selected application, or **Desktop sound** while sharing a monitor. Sound starts off. Click the button again to stop listening.
 - Choose a maximum resolution and frame rate. The default is 1080p at up to 30 fps. Changing either restarts capture in view-only mode. The stream preserves aspect ratio, so portrait and ultrawide sources may use fewer pixels. Static sources can show 0 fps while connected.
 - Use **Sources** to switch, or **Esc** to leave full screen. Disconnect in the picker to forget the key in this browser tab.
+
+### Menus and dialogs
+
+Window streams automatically include attached menus, submenus and dialogs. Xshare checks the X11 client that owns the window and follows its `WM_TRANSIENT_FOR` chain to the selected source. Up to 24 extra windows can be included. The video expands to fit menus that extend past the edges. Gaps stay black, and mouse and keyboard events can reach the attached windows.
+
+Separate windows without this relationship remain independent sources. For example, GNOME Terminal may open its About dialog on another monitor without identifying a parent. Search for the dialog in **Windows** or **Apps** to open it directly.
+
+### Sound
+
+Sound travels from the host to Chrome. Playback continues on the host. Xshare does not use a microphone or change audio routing. Changing sources, restarting capture or minimizing a shared window stops the audio session.
+
+- **App sound** uses the X11 client's local process ID and monitors up to eight playback streams from that process or its children. The client mixes them. Several browser tabs or windows can share the same audio process, so this is application-level isolation. A separate process outside that tree may be missed. **Waiting for audio** means no matching output is available yet. Xshare never substitutes desktop audio for missing app audio.
+- **Desktop sound** plays the host's default output mix, including apps on other monitors.
+- Use `./xshare --no-audio` to prevent clients from requesting sound. Otherwise even a view-only client can enable it. For a link limited to a particular window, consider whether audio from other windows of that app should be shared.
+
+### Reading the HUD
+
+The overlay updates once a second. Bandwidth is received binary payload for video, cursor and audio, excluding transport overhead. Displayed fps counts canvas updates across browser repaint cycles. The drop count is cumulative for this stream. **Host** counts changed samples replaced while three frames were awaiting acknowledgement. **Browser** counts video frames overwritten before a browser repaint. Idle time adds no drops. These are application-level measurements. The WebSocket transport does not expose a network packet-loss count.
 
 ### Game cursors
 
@@ -70,25 +90,29 @@ Replace the example ID with a window from the list. Combine these options with e
 
 The Python gateway uses aiohttp to serve local HTML, CSS and JavaScript. No external servers, CDNs or browser plugins are required. The picker fetches JPEG previews on demand. A stream uses one native helper and one authenticated WebSocket.
 
-- XComposite provides a named pixmap for the selected window, even while another window covers it. The helper reopens the pixmap after resizing or restoring. Only an explicit monitor selection reads from the root drawable. An unavailable window never falls back to desktop capture.
+- XComposite provides a named pixmap for the selected window, even while another window covers it. XRender composites attached popups on a separate pixmap when needed. The helper reopens the pixmap after resizing or restoring. Only an explicit monitor selection reads from the root drawable. An unavailable window never falls back to desktop capture.
 - XDamage tracks changes. XFixes filters monitor updates to the selected rectangle. MIT-SHM speeds up local pixel transfers where available. The helper allows up to three unacknowledged frames before waiting for the browser to catch up.
-- FFmpeg scales and encodes H.264 with NVENC when available, then tries libx264. Use `--software` to skip NVENC. Chrome decodes with [WebCodecs](https://developer.mozilla.org/en-US/docs/Web/API/VideoDecoder) using [Annex B frames](https://www.w3.org/TR/webcodecs-avc-codec-registration/). JPEG is the compatibility fallback. The status bar reports the active encoder, dimensions and measured video traffic.
+- FFmpeg scales and encodes H.264 with NVENC when available, then tries libx264. Use `--software` to skip NVENC. Chrome decodes with [WebCodecs](https://developer.mozilla.org/en-US/docs/Web/API/VideoDecoder) using [Annex B frames](https://www.w3.org/TR/webcodecs-avc-codec-registration/). JPEG is the compatibility fallback. The status bar reports the active encoder, dimensions and measured bandwidth.
+- Optional sound uses PulseAudio playback monitors and 20 ms stereo Opus packets at 48 kHz on the authenticated WebSocket. WebCodecs decodes the audio and Web Audio schedules playback with a bounded queue.
 - XFixes supplies the host cursor image, transparency, position and hotspot independently of video frames. The host image disappears outside the source and when another window covers the pointer. **Auto** moves the overlay locally without waiting for the host to send coordinates back. Changes to the image still travel over the network.
 - XTest sends mouse and keyboard events. A covered click or loss of keyboard focus can pause control. Enable **Control** again to raise the source.
 - The XTEST virtual keyboard can have a different layout from the physical keyboard. For committed text, Xshare looks up each character on the virtual device, including Shift and AltGr levels. If a symbol is missing, it temporarily assigns an unused keycode on that device. This can be visible on the shared X11 master keyboard. Xshare leaves physical keyboard maps alone and clears its unchanged assignments when control is released, the viewer loses focus or the stream ends. A forced worker kill can prevent cleanup. Support for unusual characters depends on available keycodes and the receiving application. Xshare reports when it cannot map a character.
 
 ### Scope
 
-This prototype targets Linux X11, an EWMH window manager and a current desktop Chrome browser. It captures **one top-level window** at a time. A Steam game, popup, file chooser or other dialog can be a different window. Select it separately when listed, or choose its monitor to include every overlay. Minimized windows pause. Some applications stop rendering in the background. Exclusive fullscreen games, captured relative mouse input, browser-reserved shortcuts and gamepads may not work. There is no audio or clipboard forwarding. The WebSocket transport favors simple deployment and can build latency on lossy links.
+This prototype targets Linux X11, an EWMH window manager and a current desktop Chrome browser. Steam games, external file choosers and overlays can belong to a different X11 client. Select them separately when listed or share the corresponding monitor. Minimized windows pause. Some applications stop rendering in the background. Exclusive fullscreen games, captured relative mouse input, browser-reserved shortcuts and gamepads may not work. There is no clipboard forwarding. The WebSocket transport can build latency on lossy links.
 
 ## Dependencies and checks
 
-The host needs Python 3.11+ with aiohttp, wmctrl, make, a C11 compiler and pkg-config. The native dependencies are listed under `PKGS` in the Makefile. On the development machine they come from Fedora's X11 development packages (including `libXi-devel`), FFmpeg development libraries, libjpeg-turbo and libxkbcommon-devel. To check a new machine, run `make` and `python3 -c 'import aiohttp'`. Confirm that `./xshare list` shows sources before connecting. For missing sources, check `DISPLAY`, `XAUTHORITY` and the window manager from the desktop session.
+The host needs Python 3.11+ with aiohttp, wmctrl, make, a C11 compiler and pkg-config. The native dependencies are listed under `PKGS` in the Makefile. On the development machine they come from Fedora's X11 development packages (including `libXi-devel`, `libXres-devel` and `libXrender-devel`), FFmpeg development libraries, libjpeg-turbo and libxkbcommon-devel. To check a new machine, run `make` and `python3 -c 'import aiohttp'`. Confirm that `./xshare list` shows sources before connecting. For missing sources, check `DISPLAY`, `XAUTHORITY` and the window manager from the desktop session.
+
+Audio requires `pactl` with JSON support, `parec` with stream monitoring, `libopus.so.0`, a PulseAudio server or PipeWire's PulseAudio compatibility service, and Chrome with WebCodecs. Per-app matching uses XRes 1.2 and Linux procfs. The optional audio test runs its own PipeWire server and null sink. It also needs WirePlumber, `pipewire-pulse`, `dbus-run-session` and `paplay`.
 
 ```sh
 make check
 tests/browser.sh
 tests/browser.sh --software
+tests/audio.sh
 ```
 
 The checks run on isolated Xvfb displays. The first command needs Xvfb, xauth, Openbox, xrandr, OpenSSL, Python Tk and Pillow. It tests authorization, view-only restrictions, capture under occlusion, HTTPS and two 4K monitors. The browser test additionally needs Node.js, xterm, setxkbmap, xinput, xkbcomp, the Playwright module (`npm install --no-save playwright`) and Chrome (override the path with `CHROME`). It covers an actual browser window, focus, clicks, typing, live video, resizing, restore, source switching and closure. A second Xvfb runs a French Linux Chrome client for the dead key and AltGr tests. Windows-style AltGr events are simulated.

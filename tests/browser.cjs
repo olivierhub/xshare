@@ -153,6 +153,18 @@ async function keyboardTest(page, url) {
     await wait(1100);
     console.log("Covered window changed color,",await page.textContent("#stats"));
     await shot("viewer");
+    assert(await page.isHidden("#hud"));
+    await page.click("#hud-btn");
+    await page.waitForSelector("#hud");
+    assert.match(await page.textContent("#hud-rate"), /Mbps/);
+    assert.match(await page.textContent("#hud-drops"), /^\d+$/);
+    await shot("hud");
+    await page.click("#fullscreen");
+    await page.waitForFunction(() => !!document.fullscreenElement);
+    assert(await page.isVisible("#hud"));
+    await page.evaluate(() => document.exitFullscreen());
+    await page.click("#hud-btn");
+    assert(await page.isHidden("#hud"));
     await page.click("#control");
     await wait(250);
     await page.click("#screen");
@@ -162,6 +174,21 @@ async function keyboardTest(page, url) {
     await page.keyboard.press("a");
     await color([16,128,240]);
     console.log("Click and key OK");
+    cmd("popup");
+    await page.waitForFunction(() => {
+      const c = document.getElementById("screen");
+      if (c.width !== 980) return false;
+      const g = c.getContext("2d");
+      const pixel = (x,y) => g.getImageData(x,y,1,1).data;
+      return pixel(740,130)[0] > 135 && pixel(910,215)[2] > 220 &&
+        pixel(910,215)[0] > 220 && pixel(910,330).slice(0,3).every(v => v < 15);
+    });
+    await shot("submenu");
+    const popup = await page.locator("#screen").boundingBox();
+    await page.mouse.click(popup.x + popup.width * 910/980, popup.y + popup.height * 215/500);
+    await page.waitForFunction(() => document.getElementById("screen").width === 800);
+    assert.equal(await page.textContent("#mode"), "Control on");
+    console.log("HUD, nested popup capture, black margins and submenu click OK");
     cmd("resize");
     await page.waitForFunction(() => document.getElementById("screen").width === 642);
     await color([16,128,240]);
@@ -206,6 +233,13 @@ async function keyboardTest(page, url) {
     assert.equal(await page.textContent("#current"), "Violet canvas");
     assert.equal(await page.textContent("#mode"), "View only");
     console.log("App list, display return and topmost window picking without input OK");
+    assert.deepEqual(await page.evaluate(() => {
+      const windows = [{kind:"window", visible:true, x:3710, y:50, width:500, height:400},
+        {kind:"window", visible:true, x:3414, y:1160, width:424, height:391}];
+      labelDisplays([...windows, {kind:"monitor", name:"DP-0", x:0, y:0, width:3840, height:2160},
+        {kind:"monitor", name:"DP-2", x:3840, y:0, width:3840, height:2160}]);
+      return windows.map(w => w.display);
+    }), ["DP-2","DP-0"]);
     cmd("close");
     await page.getByText("This window has closed.").waitFor();
     console.log("Source switch and close OK");

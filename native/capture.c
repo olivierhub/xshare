@@ -1,5 +1,6 @@
 #include "input.h"
 #include "cursor.h"
+#include "popups.h"
 #include "video.h"
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
@@ -149,7 +150,7 @@ static bool monitor(Source *s, Atom name, bool check) {
 static XShmSegmentInfo shm;
 static XImage *shared_image;
 static Pixmap pixmap;
-static int border;
+static int border, main_width, main_height;
 
 static void close_source(void) {
     close_video();
@@ -198,8 +199,9 @@ static bool prepare(Source *s) {
     if (!XGetWindowAttributes(d, s->win, &attr) || attr.map_state != IsViewable)
         return false;
     if (s->win != root) {
-        s->width = attr.width;
-        s->height = attr.height;
+        main_width = attr.width;
+        main_height = attr.height;
+        popups_bounds(s, main_width, main_height);
         border = attr.border_width;
         xerror = 0;
         pixmap = XCompositeNameWindowPixmap(d, s->win);
@@ -216,11 +218,11 @@ static bool prepare(Source *s) {
 
 static bool grab(Source *s, int fps, int limit, const char *codec) {
     // The root drawable is used exclusively for an explicit monitor selection.
-    Drawable src = s->win == root ? root : pixmap;
+    int x = s->x + border, y = s->y + border;
+    Drawable src = s->win == root ? root : popups_draw(s, pixmap, border, &x, &y);
     if (!src)
         return false;
     XImage *img = shared_image;
-    int x = s->x + border, y = s->y + border;
     if (img) {
         if (!XShmGetImage(d, src, img, x, y, AllPlanes))
             return false;
@@ -277,7 +279,8 @@ static bool consume_damage(Damage damage, XserverRegion area, XserverRegion chan
     return n > 0;
 }
 
-static int stream(Source *s, Atom output, int fps, int limit, const char *codec, bool with_cursor) {
+static int stream(Source *s, Atom output, int fps, int limit, const char *codec, bool with_cursor,
+                  bool metrics) {
     bool preview = !strcmp(codec, "preview");
     if (output) {
         if (!monitor(s, output, false))
@@ -305,6 +308,8 @@ static int stream(Source *s, Atom output, int fps, int limit, const char *codec,
     Damage damage = None;
     if (XDamageQueryExtension(d, &damage_event, &error))
         damage = XDamageCreate(d, s->win, XDamageReportNonEmpty);
+    if (!output)
+        popups_start(s, damage != None);
     XserverRegion area = None, changes = None;
     int fixes_event;
     if (damage && output && XFixesQueryExtension(d, &fixes_event, &error)) {
@@ -318,14 +323,18 @@ static int stream(Source *s, Atom output, int fps, int limit, const char *codec,
         cursor_start(&cursor, d);
     struct pollfd fds[] = {{ConnectionNumber(d), POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};
     int pending = 0;
-    bool paused = false, reset = true, dirty = true;
+    bool paused = false, reset = true, dirty = true, refresh = !output;
+    bool deferred = false;
+    unsigned skipped = 0, reported = 0;
     int64_t next = 0, next_cursor = 0;
     while (!stopped) {
         while (XPending(d)) {
             XEvent e;
             XNextEvent(d, &e);
-            if (e.type == DestroyNotify)
+            if (e.type == DestroyNotify && e.xdestroywindow.window == s->win)
                 return 0;
+            if (!output && popups_event(s, &e))
+                refresh = true;
             if (damage && e.type == damage_event + XDamageNotify)
                 dirty = true;
             if (cursor.enabled && e.type == cursor.event)
@@ -335,37 +344,66 @@ static int stream(Source *s, Atom output, int fps, int limit, const char *codec,
                 if (!monitor(s, output, true))
                     return 1;
             }
-            if (e.type == UnmapNotify) {
+            if (e.type == UnmapNotify && e.xunmap.window == s->win && !paused) {
                 release_inputs(d);
                 close_source();
                 paused = true;
+                deferred = false;
                 cursor.visible = false;
                 if (!record(STATUS, "paused", 6))
                     return 1;
-            } else if (e.type == MapNotify) {
+            } else if (e.type == MapNotify && e.xmap.window == s->win) {
                 paused = false;
                 dirty = reset = true;
-            } else if (e.type == ConfigureNotify &&
-                       (s->width != e.xconfigure.width || s->height != e.xconfigure.height ||
+            } else if (e.type == ConfigureNotify && e.xconfigure.window == s->win && !output &&
+                       (main_width != e.xconfigure.width || main_height != e.xconfigure.height ||
                         border != e.xconfigure.border_width)) {
                 dirty = reset = true;
             }
         }
-        // The browser acknowledges displayed frames. While behind, leave damage
-        // accumulated on X11 instead of capturing stale frames into a queue.
+        if (refresh && !paused) {
+            refresh = false;
+            if (popups_refresh(s)) {
+                dirty = true;
+                if (!reset) {
+                    int w = s->width, h = s->height;
+                    popups_bounds(s, main_width, main_height);
+                    reset = s->width != w || s->height != h;
+                }
+            }
+        }
+        // Sample damage at the configured rate. With three outstanding frames,
+        // keep only the latest dirty sample. Count a skip only when another
+        // update supersedes it, never for a static or minimized source.
         int timeout = -1;
-        if (!paused && pending < 3 && (dirty || !damage)) {
+        bool sample = metrics && damage && dirty && !reset;
+        if (!paused && ((pending < 3 && (dirty || deferred || !damage)) || sample)) {
             int64_t delay = next - now_ms();
             if (delay <= 0) {
                 next = now_ms() + 1000 / fps;
+                bool changed = (dirty || !damage) && consume_damage(damage, area, changes);
                 dirty = false;
-                if (!consume_damage(damage, area, changes) && !reset)
+                if (changed && deferred)
+                    ++skipped;
+                if (pending >= 3) {
+                    deferred |= changed;
                     continue;
+                }
+                if (!changed && !deferred && !reset)
+                    continue;
+                deferred = false;
                 if (reset) {
                     close_source();
                     if (!prepare(s))
                         return 1;
                     reset = false;
+                }
+                if (reported != skipped) {
+                    char status[48];
+                    int len = snprintf(status, sizeof(status), "skipped %u", skipped);
+                    if (!record(STATUS, status, len))
+                        return 1;
+                    reported = skipped;
                 }
                 if (!grab(s, fps, limit, codec))
                     return 1;
@@ -402,20 +440,29 @@ int main(int argc, char **argv) {
     }
     XSetErrorHandler(on_error);
     root = DefaultRootWindow(d);
+    if (argc == 3 && !strcmp(argv[1], "pid")) {
+        printf("%ld\n", window_pid(d, strtoul(argv[2], NULL, 0)));
+        XCloseDisplay(d);
+        return 0;
+    }
     if ((argc == 2 || argc == 3) && !strcmp(argv[1], "list")) {
         list_sources(argc == 3 && !strcmp(argv[2], "bounds"));
         XCloseDisplay(d);
         return 0;
     }
-    if (argc != 5 && argc != 6)
+    if (argc < 5 || argc > 7)
         return 2;
     Atom output = argv[1][0] == 'm' ? strtoul(argv[1] + 1, NULL, 10) : 0;
     Source source = {.d = d, .root = root, .win = output ? root : strtoul(argv[1], NULL, 0)};
     int fps = atoi(argv[2]), height = atoi(argv[3]);
     if (fps < 1 || fps > 60 || height < 90 || height > 2160)
         return 2;
-    int result =
-        stream(&source, output, fps, height, argv[4], argc == 6 && !strcmp(argv[5], "cursor"));
+    bool cursor = false, metrics = false;
+    for (int i = 5; i < argc; ++i) {
+        cursor |= !strcmp(argv[i], "cursor");
+        metrics |= !strcmp(argv[i], "metrics");
+    }
+    int result = stream(&source, output, fps, height, argv[4], cursor, metrics);
     release_inputs(d);
     close_source();
     XCloseDisplay(d);

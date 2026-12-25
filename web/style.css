@@ -93,6 +93,7 @@ option {background: var(--surface)}
 #client-text {position: absolute; left: 50%; bottom: 1rem; width: 1px; height: 1px; padding: 0; opacity: 0; pointer-events: none; resize: none}
 #surface {position: absolute; overflow: hidden}
 #surface.local-cursor {overflow: visible}
+#surface.local-cursor #cursor {z-index: 1}
 #screen {display: block; width: 100%; height: 100%; outline: none}
 #screen.active {touch-action: none; cursor: default}
 #screen.active.remote-cursor {cursor: none}
@@ -103,7 +104,7 @@ option {background: var(--surface)}
 #cursor-controls {display: flex; align-items: center; gap: 7px; margin-left: 6px; border-left: 1px solid var(--line); padding-left: 14px; flex-shrink: 0}
 #cursor-mode {height: 28px; padding: 0 5px; font-size: inherit; border-radius: 6px}
 #info .dot {width: 6px; height: 6px; background: var(--accent); box-shadow: none}
-#stats {margin-left: auto}
+#stats {margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
 #notice {position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%); background: #33333e; padding: 11px 16px; border: 1px solid #555561; border-radius: 10px; font-size: 14px; pointer-events: none; width: max-content; max-width: 90%}
 #viewer:fullscreen #bar, #viewer:fullscreen #info {display: none}
 @media (max-width: 780px) {
@@ -122,7 +123,6 @@ option {background: var(--surface)}
   .options {gap: 6px}
   #info {padding: 5px 10px; font-size: 11px}
   #cursor-details {display: none}
-  #stats {white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
 }
 @media (max-width: 440px) {
   #bar {flex-wrap: wrap}
@@ -157,4 +157,20 @@ option {background: var(--surface)}
   #bar {flex-wrap: wrap}
   #display-btn span {display: none}
   #apps-btn, #display-btn {padding: 0 9px}
+}
+
+#info button {height: 28px; padding: 0 8px; border-radius: 6px; gap: 5px; font-size: inherit; color: var(--dim); border: 1px solid var(--line); flex-shrink: 0}
+#info button[aria-pressed=true] {background: #aba0ff20; color: var(--accent); border-color: #aba0ff55}
+#sound svg {width: 16px; height: 16px}
+#sound[aria-pressed=false] .waves, #sound[aria-pressed=true] .silent {display: none}
+#hud {position: absolute; right: 12px; top: 12px; width: 218px; padding: 10px 13px; border-radius: 9px; background: #101117ed; border: 1px solid #ffffff30; box-shadow: 0 4px 14px #0003; color: #d3d3de; font-size: 13px; font-variant-numeric: tabular-nums; pointer-events: none; user-select: none}
+#hud div {display: flex; justify-content: space-between; line-height: 1.65}
+#hud strong {color: white; font-weight: 550}
+#hud-source {color: var(--accent); border-bottom: 1px solid #ffffff28; padding-bottom: 5px; margin-bottom: 5px; font-size: 12px}
+#hud-breakdown {color: var(--dim); font-size: 11px}
+@media (max-width: 720px) {
+  #sound span {display: none}
+  #info {gap: 5px; flex-wrap: wrap}
+  #cursor-controls {padding-left: 6px; margin-left: 0}
+  #stats {min-width: 0; flex: 1}
 }

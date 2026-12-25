@@ -11,6 +11,7 @@ import sys
 import unicodedata
 
 from aiohttp import web, WSMsgType
+import audio
 
 BASE = Path(__file__).resolve().parent
 HELPER = BASE / "xshare-capture"
@@ -110,25 +111,31 @@ def input_command(message):
     return None
 
 
-async def send_video(ws, proc):
+async def send_video(ws, proc, sound):
     while True:
         length = int.from_bytes(await proc.stdout.readexactly(4), "big")
         if not 1 < length <= 32 * 1024 * 1024:
             raise ValueError("Invalid frame")
         packet = await proc.stdout.readexactly(length)
         if packet[0] == 0:
+            if packet[1:] == b"paused":
+                await sound.stop()
             await ws.send_str(packet[1:].decode("ascii"))
         else:
             await ws.send_bytes(packet)
 
 
-async def receive_controls(ws, proc, view_only):
+async def receive_controls(ws, proc, view_only, sound):
     enabled = False
     async for msg in ws:
         if msg.type != WSMsgType.TEXT:
             break
         command = None
-        if msg.data in ("ack", "release"):
+        if msg.data == "audio-on":
+            await sound.start(HELPER)
+        elif msg.data == "audio-off":
+            await sound.stop()
+        elif msg.data in ("ack", "release"):
             command = msg.data
         elif not view_only:
             if msg.data in ("control", "watch"):
@@ -141,18 +148,22 @@ async def receive_controls(ws, proc, view_only):
             await proc.stdin.drain()
 
 
-async def stream(ws, xid, fps, height, codec, view_only, cursor):
+async def stream(ws, xid, fps, height, codec, view_only, cursor, metrics, allow_audio):
     flags = ["cursor"] if cursor else []
+    if metrics:
+        flags.append("metrics")
+    sound = audio.Audio(ws, xid, allow_audio)
     proc = await asyncio.create_subprocess_exec(
         HELPER, xid, str(fps), str(height), codec, *flags, stdin=PIPE, stdout=PIPE)
-    tasks = [asyncio.create_task(send_video(ws, proc)),
-             asyncio.create_task(receive_controls(ws, proc, view_only))]
+    tasks = [asyncio.create_task(send_video(ws, proc, sound)),
+             asyncio.create_task(receive_controls(ws, proc, view_only, sound))]
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
         for task in tasks:
             task.cancel()
         results = await asyncio.gather(*tasks, return_exceptions=True)
+        await sound.stop()
         proc.stdin.close()  # EOF releases pressed keys, buttons and the named pixmap.
         try:
             await asyncio.wait_for(proc.communicate(), 2)
@@ -165,11 +176,12 @@ async def stream(ws, xid, fps, height, codec, view_only, cursor):
 
 
 class Gateway:
-    def __init__(self, token, pinned=None, view_only=False, software=False):
+    def __init__(self, token, pinned=None, view_only=False, software=False, allow_audio=True):
         self.token = token
         self.pinned = pinned
         self.view_only = view_only
         self.software = software
+        self.allow_audio = allow_audio and audio.available()
         self.thumbnails = asyncio.Semaphore(2)
         self.sockets = set()
 
@@ -183,7 +195,8 @@ class Gateway:
             items = await sources(self.pinned, bounds=request.query.get("bounds") == "1")
             return web.json_response({"items": list(items.values()), "host": socket.gethostname(),
                                       "viewOnly": self.view_only, "pinned": bool(self.pinned),
-                                      "typedKeys": True, "clientLayout": True})
+                                      "typedKeys": True, "clientLayout": True,
+                                      "audio": self.allow_audio, "metrics": True})
         xid = request.match_info["xid"]
         async with self.thumbnails:
             item = (await sources(self.pinned)).get(xid)
@@ -220,7 +233,8 @@ class Gateway:
             codec = "x264" if self.software else "auto"
             if hello.get("jpeg") is True:
                 codec, fps = "jpeg", min(fps, 15)
-            await stream(ws, xid, fps, height, codec, self.view_only, hello.get("cursor") is True)
+            await stream(ws, xid, fps, height, codec, self.view_only, hello.get("cursor") is True,
+                         hello.get("metrics") is True, self.allow_audio)
         except (ValueError, TypeError, asyncio.TimeoutError, web.HTTPException):
             return await self.reject(ws)
         finally:
@@ -253,6 +267,7 @@ def main():
     parser.add_argument("--window", type=lambda x: hex(int(x, 0)), help="Limit the picker to an X window ID")
     parser.add_argument("--view-only", action="store_true", help="Disable all remote input and window activation")
     parser.add_argument("--software", action="store_true", help="Skip hardware encoding")
+    parser.add_argument("--no-audio", action="store_true", help="Disable host playback streaming")
     parser.add_argument("--bind", type=ipaddress.IPv4Address, default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--cert", help="TLS certificate chain (PEM)")
@@ -276,7 +291,7 @@ def main():
                   f"{item['app']}  {item['name']}".replace("\x1b", ""))
         return
     token = secrets.token_urlsafe(24)
-    gateway = Gateway(token, args.window, args.view_only, args.software)
+    gateway = Gateway(token, args.window, args.view_only, args.software, not args.no_audio)
     host = socket.gethostname() if args.bind.is_unspecified else args.bind
     url = f"{'https' if tls else 'http'}://{host}:{args.port}/#{token}"
     def ready(_):

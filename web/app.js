@@ -4,6 +4,7 @@ let key = location.hash.slice(1) || sessionStorage.getItem("xshare") || "";
 history.replaceState(null, "", "/");
 let items = [], kind = "window", viewOnly = true, selected = null;
 let typedKeys = false, clientLayout = false, previousDisplay = null, chooser = null;
+let supportsAudio = false, supportsMetrics = false;
 let previews, observer, toastTimer, loading = 0;
 const screenCanvas = $("screen");
 const cursorCanvas = $("cursor");
@@ -59,15 +60,19 @@ async function refresh(activate = null) {
   $("reload").disabled = true;
   $("auth-error").textContent = "";
   try {
-    const data = await (await api("sources")).json();
+    const data = await (await api("sources?bounds=1")).json();
     if (seq !== loading) return;
     sessionStorage.setItem("xshare", key);
     items = data.items;
+    labelDisplays(items);
     viewOnly = data.viewOnly;
+    supportsAudio = data.audio === true && "AudioDecoder" in window && "AudioContext" in window;
+    supportsMetrics = data.metrics === true;
     typedKeys = data.typedKeys === true;
     clientLayout = data.clientLayout === true;
     $("keyboard").options[0].text = clientLayout ? "Client layout" : "Typed keys";
     if (!clientLayout && !viewOnly) notice("Restart Xshare to enable client keyboard layout support.");
+    else if (!supportsMetrics) notice("Restart Xshare to enable sound and host frame statistics.");
     $("host").textContent = data.host;
     $("connected").hidden = false;
     $("monitor-tab").hidden = data.pinned;
@@ -98,6 +103,28 @@ async function preview(img, signal) {
   } catch { /* A closed or hidden window keeps its placeholder until refresh. */ }
 }
 
+function labelDisplays(list) {
+  const displays = list.filter(w => w.kind === "monitor");
+  if (displays.length < 2) return;
+  for (const w of list) {
+    if (w.kind !== "window" || !w.visible || w.x == null) continue;
+    let largest = 0;
+    for (const d of displays) {
+      const width = Math.min(d.x + d.width, w.x + w.width) - Math.max(d.x, w.x);
+      const height = Math.min(d.y + d.height, w.y + w.height) - Math.max(d.y, w.y);
+      if (width > 0 && height > 0 && width * height > largest) {
+        largest = width * height;
+        w.display = d.name;
+      }
+    }
+  }
+}
+
+function description(w) {
+  const size = w.visible ? w.width + " × " + w.height : viewOnly ? "Hidden" : "Show on desktop";
+  return [w.app, w.display, size].filter(Boolean).join("  ·  ");
+}
+
 function drawSources() {
   stopPreviews();
   previews = new AbortController();
@@ -118,12 +145,12 @@ function drawSources() {
   $("grid").classList.toggle("displays", kind === "monitor");
   const query = $("query").value.trim().toLowerCase();
   const matches = items.filter(item => item.kind === kind &&
-    (item.name + " " + item.app).toLowerCase().includes(query));
+    [item.name, item.app, item.display].join(" ").toLowerCase().includes(query));
   $("empty").textContent = matches.length ? "" : query ? "No matching sources." : "No sources available. Try refreshing.";
   for (const item of matches) {
     const tile = $("tile").content.firstElementChild.cloneNode(true);
     tile.querySelector("strong").textContent = item.name;
-    tile.querySelector("small").textContent = item.app + "  ·  " + item.width + " × " + item.height;
+    tile.querySelector("small").textContent = description(item);
     tile.title = item.name;
     if (item.visible) {
       tile.querySelector("img").dataset.id = item.id;
@@ -216,13 +243,17 @@ function message(text, retry = "") {
   $("control").disabled = true;
   $("apps-btn").disabled = true;
   $("stats").textContent = "";
+  $("hud").hidden = true;
+  $("sound").disabled = true;
 }
 function cleanup() {
   if (!session) return;
+  stopSound(session);
   setControl(false);
   const old = session;
   session = null;
   clearInterval(old.timer);
+  cancelAnimationFrame(old.repaint);
   if (old.decoder && old.decoder.state !== "closed") old.decoder.close();
   old.ws.close();
 }
@@ -335,11 +366,15 @@ function paint(s, frame) {
         $("surface").hidden = false;
         $("message").hidden = true;
         $("control").disabled = viewOnly;
+        $("sound").disabled = !supportsAudio;
+        $("hud").hidden = $("hud-btn").getAttribute("aria-pressed") !== "true";
         $("apps-btn").disabled = false;
         fit();
       }
       context.drawImage(frame, 0, 0);
-      s.frames++;
+      // Multiple canvas draws before one browser paint replace earlier frames.
+      if (s.repaint) s.replaced++;
+      else s.repaint = requestAnimationFrame(() => { s.repaint = 0; s.frames++; });
     }
     send("ack");
   } finally { frame.close(); }
@@ -349,10 +384,107 @@ function stats(s) {
   if (s !== session || screenCanvas.hidden) return;
   const now = performance.now(), elapsed = now - s.last;
   const rate = Math.round(s.frames * 1000 / elapsed);
-  $("stats").textContent = [s.codec, screenCanvas.width + " × " + screenCanvas.height,
-    rate + " fps", (s.bytes * 8 / elapsed / 1000).toFixed(2) + " Mbps"].join("  ·  ");
+  const bandwidth = (s.bytes * 8 / elapsed / 1000).toFixed(2) + " Mbps";
+  const size = screenCanvas.width + " × " + screenCanvas.height;
+  $("stats").textContent = [s.codec, size, rate + " fps", bandwidth].join("  ·  ");
+  $("hud-source").textContent = s.codec + " · " + size;
+  $("hud-rate").textContent = bandwidth;
+  $("hud-fps").textContent = rate + " fps";
+  $("hud-drops").textContent = s.replaced + s.skipped;
+  $("hud-breakdown").textContent = (supportsMetrics ? s.skipped + " host" : "Host unavailable") +
+    " · " + s.replaced + " browser · this stream";
   s.last = now;
   s.frames = s.bytes = 0;
+}
+
+$("hud-btn").onclick = () => {
+  const active = $("hud-btn").getAttribute("aria-pressed") !== "true";
+  $("hud-btn").setAttribute("aria-pressed", active);
+  $("hud").hidden = !active || screenCanvas.hidden;
+  if (controlling()) focusKeyboard();
+};
+
+function soundButton(active, waiting = false) {
+  const app = selected?.kind === "window";
+  const label = app ? "App sound" : "Desktop sound";
+  $("sound").setAttribute("aria-pressed", active);
+  $("sound").querySelector("span").textContent = waiting ? "Waiting for audio" : label;
+  $("sound").title = !supportsAudio ? "Audio unavailable on this server or browser" :
+    active ? "Stop streaming sound" : app ? "Listen to this application's playback, including shared tabs or windows" :
+    "Listen to the desktop's default audio output";
+}
+
+function stopSound(s, error = "") {
+  const sound = s.sound;
+  if (!sound) return;
+  s.sound = null;
+  for (const track of sound.tracks.values())
+    if (track.decoder.state !== "closed") track.decoder.close();
+  sound.ctx.close();
+  if (session === s) {
+    send("audio-off");
+    soundButton(false);
+    if (error) notice(error);
+  }
+}
+
+$("sound").onclick = async () => {
+  const s = session;
+  if (!s || !supportsAudio) return;
+  if (controlling()) focusKeyboard();
+  if (s.sound) return stopSound(s);
+  try {
+    const ctx = new AudioContext({latencyHint:"interactive"});
+    s.sound = {ctx, tracks:new Map()};
+    soundButton(true, true);
+    await ctx.resume();
+    if (session === s && s.sound?.ctx === ctx) send("audio-on");
+  } catch {
+    stopSound(s);
+    notice("Chrome could not start audio playback.");
+  }
+};
+
+// Each app playback stream has an independent Opus decoder. Web Audio mixes
+// them at the destination. Bound the queue so a network stall cannot build lag.
+function playAudio(s, packet) {
+  const sound = s.sound;
+  if (!sound || packet.byteLength < 5) return;
+  const {ctx, tracks} = sound;
+  const id = new DataView(packet).getUint32(1);
+  let track = tracks.get(id);
+  if (packet.byteLength === 5) {
+    if (track) track.decoder.close();
+    tracks.delete(id);
+    return;
+  }
+  const error = () => {
+    if (s.sound === sound) stopSound(s, "Chrome could not decode the audio stream.");
+  };
+  try {
+    if (!track) {
+      track = {next:0, timestamp:0};
+      track.decoder = new AudioDecoder({error, output: frame => {
+        try {
+          if (s.sound !== sound || track.next > ctx.currentTime + .2) return;
+          const buffer = ctx.createBuffer(frame.numberOfChannels, frame.numberOfFrames, frame.sampleRate);
+          for (let i=0; i<frame.numberOfChannels; ++i)
+            frame.copyTo(buffer.getChannelData(i), {planeIndex:i, format:"f32-planar"});
+          const src = ctx.createBufferSource();
+          src.buffer = buffer;
+          src.connect(ctx.destination);
+          if (track.next < ctx.currentTime) track.next = ctx.currentTime + .05;
+          src.start(track.next);
+          track.next += buffer.duration;
+        } finally { frame.close(); }
+      }});
+      tracks.set(id, track);
+      track.decoder.configure({codec:"opus", sampleRate:48000, numberOfChannels:2});
+    }
+    if (track.decoder.decodeQueueSize < 10)
+      track.decoder.decode(new EncodedAudioChunk({type:"key", timestamp:track.timestamp, data:new Uint8Array(packet,5)}));
+    track.timestamp += 20000;
+  } catch { error(); }
 }
 
 // Annex B puts the stream's actual profile, constraints and level in its SPS.
@@ -366,7 +498,6 @@ function codecName(data) {
 }
 function decode(s, bytes) {
   const tag = bytes[0], data = bytes.subarray(1);
-  s.bytes += data.length;
   s.paused = false;
   if ((tag & 127) === 3) {
     s.codec = "JPEG";
@@ -396,24 +527,33 @@ function connect(jpeg = !("VideoDecoder" in window)) {
   cleanup();
   message("Connecting…");
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/stream");
-  const s = session = {ws, bytes: 0, frames: 0, queue: Promise.resolve(), last: performance.now()};
+  const s = session = {ws, bytes: 0, frames: 0, skipped: 0, replaced: 0,
+    queue: Promise.resolve(), last: performance.now()};
+  soundButton(false);
+  for (const id of ["hud-source", "hud-rate", "hud-fps", "hud-drops", "hud-breakdown"]) $(id).textContent = "—";
   $("cursor-details").textContent = "No image";
   $("cursor-details").title = "";
   s.timer = setInterval(() => stats(s), 1000);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     if (session !== s) return;
-    ws.send(JSON.stringify({token: key, id: selected.id, fps: +$("rate").value, height: +$("quality").value, jpeg, cursor:true}));
+    ws.send(JSON.stringify({token: key, id: selected.id, fps: +$("rate").value, height: +$("quality").value, jpeg, cursor:true, metrics:true}));
   };
   ws.onmessage = event => {
     if (session !== s) return;
     if (typeof event.data !== "string") {
       const bytes = new Uint8Array(event.data);
+      s.bytes += bytes.byteLength;
       if (bytes[0] === 4) updateCursor(s, event.data);
+      else if (bytes[0] === 5) playAudio(s, event.data);
       else decode(s, bytes);
     }
+    else if (event.data.startsWith("skipped ")) s.skipped = Number(event.data.slice(8));
+    else if (event.data === "audio-unavailable") stopSound(s, "Cannot capture playback for this source.");
+    else if (event.data.startsWith("audio-") && s.sound) soundButton(true, event.data === "audio-waiting");
     else if (event.data === "paused") {
       s.paused = true;
+      stopSound(s);
       setControl(false);
       message("This window is minimized or on another workspace.", viewOnly ? "" : "Show on desktop");
     } else if (event.data === "blocked") {
@@ -515,7 +655,7 @@ async function chooseWindow(item) {
 
 function showApps() {
   const query = $("app-search").value.trim().toLowerCase();
-  const matches = chooser.windows.filter(w => (w.app + " " + w.name).toLowerCase().includes(query));
+  const matches = chooser.windows.filter(w => [w.app, w.name, w.display].join(" ").toLowerCase().includes(query));
   $("app-list").replaceChildren();
   $("app-status").textContent = matches.length ? "" : "No matching windows.";
   for (const w of matches) {
@@ -524,8 +664,7 @@ function showApps() {
     const name = document.createElement("strong");
     const label = document.createElement("small");
     name.textContent = w.name;
-    label.textContent = w.app + "  ·  " + (w.visible ? w.width + " × " + w.height :
-      viewOnly ? "Hidden" : "Show on desktop");
+    label.textContent = description(w);
     row.title = w.name;
     row.disabled = !w.visible && viewOnly;
     row.onclick = () => chooseWindow(w);
@@ -548,6 +687,7 @@ $("apps-btn").onclick = async () => {
   try {
     const data = await (await api("sources?bounds=1", {signal: state.request.signal})).json();
     if (chooser !== state) return;
+    labelDisplays(data.items);
     state.display = data.items.find(i => i.id === selected.id);
     // The source list is in front-to-back X11 stacking order.
     state.windows = data.items.filter(i => i.kind === "window");

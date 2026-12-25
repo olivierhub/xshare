@@ -29,6 +29,25 @@ def command(fd, _):
         root.deiconify()
     elif line == "paint":
         canvas.configure(bg="#f1bb13")
+    elif line == "animate":
+        def animate(i):
+            canvas.configure(bg="#f1bb13" if i % 2 else "#6531bb")
+            if i:
+                root.after(90, animate, i - 1)
+        animate(15)
+    elif line == "popup":
+        def popup(parent, x, y, color):
+            w = tk.Toplevel(parent, bg=color)
+            w.overrideredirect(True)
+            w.transient(parent)
+            w.geometry(f"160x100+{root.winfo_rootx()+x}+{root.winfo_rooty()+y}")
+            return w
+        menu = popup(root, 700, 100, "#aa1100")
+        submenu = popup(menu, 820, 160, "#ff00ff")
+        def choose(_):
+            canvas.configure(bg="#1080f0")
+            menu.destroy()
+        submenu.bind("<Button-1>", choose)
     elif line == "cover":
         cover.lift()
         cover.focus_force()

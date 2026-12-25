@@ -1,4 +1,5 @@
 #include "input.h"
+#include "popups.h"
 #include "video.h"
 #include "keyboard.h"
 #include <X11/extensions/XTest.h>
@@ -33,7 +34,7 @@ static bool focused(Source *s) {
     int revert;
     XGetInputFocus(s->d, &w, &revert);
     for (int i = 0; i < 32 && w > PointerRoot && w != s->root; ++i) {
-        if (w == s->win)
+        if (w == s->win || popups_include(w))
             return true;
         Window root, parent, *children;
         unsigned n;
@@ -53,7 +54,7 @@ bool source_visible_at(Source *s, int root_x, int root_y) {
     Window child, w = s->root;
     for (int i = 0; i < 32 && w; ++i) {
         int dx, dy;
-        if (w == s->win)
+        if (w == s->win || popups_include(w))
             return true;
         if (!XTranslateCoordinates(s->d, s->root, w, root_x, root_y, &dx, &dy, &child))
             break;

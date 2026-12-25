@@ -47,7 +47,7 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
         self.window = next(i["id"] for i in items if i["name"] == "Violet canvas")
         self.other = next(i["id"] for i in items if i["name"] == "Coral canvas")
         self.display = next(i["id"] for i in items if i["kind"] == "monitor")
-        self.client = TestClient(TestServer(server.Gateway(TOKEN, self.window, True).app()))
+        self.client = TestClient(TestServer(server.Gateway(TOKEN, self.window, True, allow_audio=False).app()))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         self.origin = str(self.client.make_url("/")).rstrip("/")
@@ -66,6 +66,7 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([x["id"] for x in data["items"]], [self.window])
             self.assertTrue(data["viewOnly"])
             self.assertTrue(data["clientLayout"])
+            self.assertFalse(data["audio"])
             self.assertEqual(response.headers["Cache-Control"], "no-store")
         async with self.client.get("/api/sources?bounds=1", headers=AUTH) as response:
             data = await response.json()
@@ -82,6 +83,28 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await ws.receive(timeout=2)).data, 1008)
         ws = await self.connect(self.window, "invalid")
         self.assertEqual((await ws.receive(timeout=2)).data, 1008)
+
+    async def test_backpressure(self):
+        ws = await self.client.ws_connect("/stream", origin=self.origin)
+        await ws.send_json(dict(id=self.window, token=TOKEN, fps=15, height=720, jpeg=True, metrics=True))
+        await ws.receive_bytes(timeout=3)
+        await ws.send_str("audio-on")
+        # A disabled host rejects sound requests even from authenticated clients.
+        msg = await ws.receive(timeout=2)
+        while msg.type == WSMsgType.BINARY:
+            await ws.send_str("ack")
+            msg = await ws.receive(timeout=2)
+        self.assertEqual(msg.data, "audio-unavailable")
+        self.fixture.stdin.write(b"animate\n")
+        for _ in range(2):
+            await ws.receive_bytes(timeout=2)
+        # Withhold the three acknowledgements while the source changes.
+        await asyncio.sleep(.8)
+        await ws.send_str("ack")
+        status = await ws.receive_str(timeout=2)
+        self.assertRegex(status, r"^skipped [1-9]\d*$")
+        self.assertEqual((await ws.receive_bytes(timeout=2))[0], 131)
+        await ws.close()
 
     async def test_covered_window(self):
         async with self.client.get("/api/preview/" + self.window, headers=AUTH) as response:
