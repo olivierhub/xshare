@@ -135,7 +135,19 @@
       </div>
       <div id="message"><div id="status" role="status"></div><button id="retry" hidden>Reconnect</button></div>
     </div>
-    <div id="info" class="row"><span class="dot"></span><span id="mode">View only</span><span id="stats"></span></div>
+    <div id="info" class="row">
+      <span class="dot"></span><span id="mode">View only</span>
+      <label id="cursor-controls" hidden>Cursor
+        <select id="cursor-mode" aria-label="Cursor mode">
+          <option value="auto" title="Follow your mouse with the app's cursor, using an arrow if it disappears">Auto</option>
+          <option value="host" title="Match the desktop's cursor position, size and visibility">Host</option>
+          <option value="arrow" title="Always use the browser's arrow">Arrow</option>
+          <option value="hidden" title="For games that draw their own cursor in the video">Hidden</option>
+        </select>
+        <span id="cursor-details"></span>
+      </label>
+      <span id="stats"></span>
+    </div>
   </section>
   <div id="notice" role="status" hidden></div>
 

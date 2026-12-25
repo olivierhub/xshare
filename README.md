@@ -18,8 +18,20 @@ Open the private link printed in the terminal. The launcher builds the native he
 - **Show on desktop** activates a minimized window or switches to its workspace. This changes what someone at the host sees.
 - Streams start in **View only**. Press **Control** to bring the window forward, then click inside it to type, drag, scroll or right-click. Press Control again to release input.
 - **Client layout** is the default. Type as you would in a local Chrome text field. On French AZERTY, press the dead `^` key followed by Space for `^`, or by `e` for `ê`. Chrome finishes composing text locally. Xshare sends shortcuts and navigation as key events. For games that depend on key positions or holding a letter down, choose **Physical keys**.
+- With **Control** on, the **Cursor** menu in the bottom bar changes how the pointer appears. The setting applies immediately. Choose a mode before entering full screen or press **Esc** to show the controls again.
 - Choose a maximum resolution and frame rate. The default is 1080p at up to 30 fps. Changing either restarts capture in view-only mode. The stream preserves aspect ratio, so portrait and ultrawide sources may use fewer pixels. Static sources can show 0 fps while connected.
 - Use **Sources** to switch, or **Esc** to leave full screen. Disconnect in the picker to forget the key in this browser tab.
+
+### Game cursors
+
+| Cursor mode | What you see |
+| --- | --- |
+| **Auto** (default) | The app's cursor follows your local mouse at its original pixel size, even when a 4K game is scaled down. A standard arrow takes over when the host image is missing or fully transparent. |
+| **Host** | The cursor follows the host position and scales with the video. Use this when an app constrains or moves the pointer itself. A transparent cursor stays hidden. |
+| **Arrow** | The browser's standard arrow, even if the host sends an unexpected cursor shape. |
+| **Hidden** | No extra pointer. Use this if the game draws its own cursor in the video and you see two pointers. |
+
+The readout next to the menu describes the image received from X11. Hover over it for the hotspot and visible pixel count. The hotspot is the point that clicks. Selecting another source resets the mode to **Auto**. View-only sessions always show the host position.
 
 ## Connect from another computer
 
@@ -61,7 +73,7 @@ The Python gateway uses aiohttp to serve local HTML, CSS and JavaScript. No exte
 - XComposite provides a named pixmap for the selected window, even while another window covers it. The helper reopens the pixmap after resizing or restoring. Only an explicit monitor selection reads from the root drawable. An unavailable window never falls back to desktop capture.
 - XDamage tracks changes. XFixes filters monitor updates to the selected rectangle. MIT-SHM speeds up local pixel transfers where available. The helper allows up to three unacknowledged frames before waiting for the browser to catch up.
 - FFmpeg scales and encodes H.264 with NVENC when available, then tries libx264. Use `--software` to skip NVENC. Chrome decodes with [WebCodecs](https://developer.mozilla.org/en-US/docs/Web/API/VideoDecoder) using [Annex B frames](https://www.w3.org/TR/webcodecs-avc-codec-registration/). JPEG is the compatibility fallback. The status bar reports the active encoder, dimensions and measured video traffic.
-- XFixes supplies the host cursor image, transparency and hotspot. A separate overlay follows the pointer at the scale of the window or display, even if the video is idle. The host cursor disappears outside the source and when another window covers the pointer. Games that draw a pointer into their own frames can send a transparent hardware cursor.
+- XFixes supplies the host cursor image, transparency, position and hotspot independently of video frames. The host image disappears outside the source and when another window covers the pointer. **Auto** moves the overlay locally without waiting for the host to send coordinates back. Changes to the image still travel over the network.
 - XTest sends mouse and keyboard events. A covered click or loss of keyboard focus can pause control. Enable **Control** again to raise the source.
 - The XTEST virtual keyboard can have a different layout from the physical keyboard. For committed text, Xshare looks up each character on the virtual device, including Shift and AltGr levels. If a symbol is missing, it temporarily assigns an unused keycode on that device. This can be visible on the shared X11 master keyboard. Xshare leaves physical keyboard maps alone and clears its unchanged assignments when control is released, the viewer loses focus or the stream ends. A forced worker kill can prevent cleanup. Support for unusual characters depends on available keycodes and the receiving application. Xshare reports when it cannot map a character.
 

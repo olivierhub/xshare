@@ -89,16 +89,19 @@ summary span {margin-left: 5px}
 .options {margin-left: auto}
 select {padding: 0 7px; font-size: 13px}
 option {background: var(--surface)}
-#stage {flex: 1; min-height: 0; background: #060709; display: grid; place-items: center; position: relative}
+#stage {flex: 1; min-height: 0; overflow: hidden; background: #060709; display: grid; place-items: center; position: relative}
 #client-text {position: absolute; left: 50%; bottom: 1rem; width: 1px; height: 1px; padding: 0; opacity: 0; pointer-events: none; resize: none}
 #surface {position: absolute; overflow: hidden}
+#surface.local-cursor {overflow: visible}
 #screen {display: block; width: 100%; height: 100%; outline: none}
-#screen.active {touch-action: none}
+#screen.active {touch-action: none; cursor: default}
 #screen.active.remote-cursor {cursor: none}
-#cursor {position: absolute; pointer-events: none}
+#cursor {position: absolute; pointer-events: none; top: 0; left: 0}
 #message {text-align: center; padding: 24px}
 #retry {margin: 18px auto 0}
-#info {font-size: 12px; color: var(--dim); padding: 9px 22px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums}
+#info {font-size: 12px; color: var(--dim); padding: 5px 22px; min-height: 39px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums}
+#cursor-controls {display: flex; align-items: center; gap: 7px; margin-left: 6px; border-left: 1px solid var(--line); padding-left: 14px; flex-shrink: 0}
+#cursor-mode {height: 28px; padding: 0 5px; font-size: inherit; border-radius: 6px}
 #info .dot {width: 6px; height: 6px; background: var(--accent); box-shadow: none}
 #stats {margin-left: auto}
 #notice {position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%); background: #33333e; padding: 11px 16px; border: 1px solid #555561; border-radius: 10px; font-size: 14px; pointer-events: none; width: max-content; max-width: 90%}
@@ -117,7 +120,9 @@ option {background: var(--surface)}
   #back-btn span,#control span,#current {display: none}
   #back-btn,#control {padding: 0 9px}
   .options {gap: 6px}
-  #info {padding: 8px 10px; font-size: 11px}
+  #info {padding: 5px 10px; font-size: 11px}
+  #cursor-details {display: none}
+  #stats {white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
 }
 @media (max-width: 440px) {
   #bar {flex-wrap: wrap}

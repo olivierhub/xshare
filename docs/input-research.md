@@ -43,6 +43,8 @@ Kasm can implement the last step inside its X server. Xshare attaches to the use
 
 ## What happened to the Backpack Battles cursor
 
+**Follow-up after implementing the cursor modes.** A live 3840 × 2160 Backpack Battles window streamed at 1080p to a 1366 × 768 Chrome viewport. The original host-position overlay displayed the glove at about 10.5 × 15.4 CSS pixels. Auto displayed it at 34 × 50 with the hotspot at (10, 10), including in full screen. The test browser forwarded the handshake and video acknowledgements only. Local pointer movement exercised the overlay without sending any input into the game. A separate Xvfb test checked the automatic arrow fallback and restoration of a visible cursor when the host changed shapes without moving.
+
 With the pointer over the running game, a read-only probe called [Xshare's cursor code](../native/cursor.c). It returned a 34 × 50 image, hotspot (10, 10), with 905 nontransparent pixels including 580 fully opaque pixels. I replayed that cursor packet through [the actual viewer code](../web/app.js) in Chrome against a plain background. It was visible but only about 11 × 16 CSS pixels when fitting the 3840 × 2160 source into a 1250 × 800 browser viewport. The replay did not exercise a live game stream or reproduce total disappearance. It also cannot tell us whether the game sends a different cursor during dragging or a particular game state.
 
 Xshare hides the browser pointer when the remote canvas takes over. A valid but fully transparent bitmap can then leave no pointer at all if the game does not draw one in the video. A hidden hardware cursor is also legitimate when the game draws its own. These cases look identical to a client inspecting only the cursor pixels.

@@ -1,4 +1,5 @@
 const { chromium } = require("playwright");
+const cursorTest = require("./cursor.cjs");
 const { spawn, execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -123,6 +124,7 @@ async function keyboardTest(page, url) {
       gateway.once("exit", () => reject(new Error("Server failed")));
     });
     browser = await chromium.launch({executablePath: process.env.CHROME || "/usr/bin/google-chrome", headless:true, chromiumSandbox:true, args:["--disable-dev-shm-usage"]});
+    await cursorTest(browser, url.split("#")[0]);
     page = await browser.newPage({viewport:{width:1250,height:800}});
     page.setDefaultTimeout(7500);
     page.on("pageerror", err => console.error("Page error", err));
@@ -270,9 +272,18 @@ async function keyboardTest(page, url) {
     await hostPage.evaluate(() => document.querySelector("input").style.cursor = "none");
     await page.waitForFunction(() => {
       const c = document.getElementById("cursor");
-      return !c.hidden && !c.getContext("2d").getImageData(0,0,c.width,c.height).data.some(Boolean);
+      return c.hidden && document.getElementById("cursor-details").textContent === "Transparent" &&
+        getComputedStyle(document.getElementById("screen")).cursor === "default";
     });
-    console.log("Custom cursor pixels, scaled hotspot, and hidden cursor OK");
+    await page.selectOption("#cursor-mode", "host");
+    assert(await page.isHidden("#cursor"));
+    assert.equal(await page.locator("#screen").evaluate(el => getComputedStyle(el).cursor), "none");
+    await page.selectOption("#cursor-mode", "auto");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "client-text");
+    await hostPage.evaluate(() => document.querySelector("input").style.cursor = "pointer");
+    await page.waitForSelector("#cursor");
+    assert.equal(await page.locator("#screen").evaluate(el => getComputedStyle(el).cursor), "none");
+    console.log("Custom cursor pixels, hotspot, transparent fallback and recovery OK");
     await hostPage.evaluate(() => {
       document.body.animate([{background:"#00bf88"}, {background:"#8463cf"}],
                             {duration:1000, direction:"alternate", iterations:Infinity});

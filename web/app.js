@@ -6,6 +6,7 @@ let items = [], kind = "window", viewOnly = true, selected = null;
 let typedKeys = false, clientLayout = false, previousDisplay = null, chooser = null;
 let previews, observer, toastTimer, loading = 0;
 const screenCanvas = $("screen");
+const cursorCanvas = $("cursor");
 const clientText = $("client-text");
 const context = screenCanvas.getContext("2d", {alpha: false});
 
@@ -182,6 +183,7 @@ function setControl(value) {
   send(active ? "control" : "watch");
   $("control").setAttribute("aria-pressed", active);
   $("keyboard").hidden = !active || !typedKeys;
+  $("cursor-controls").hidden = !active;
   $("mode").textContent = active ? "Control on" : "View only";
   screenCanvas.classList.toggle("active", active);
   if (active) focusKeyboard();
@@ -189,6 +191,10 @@ function setControl(value) {
     clientText.disabled = true;
     screenCanvas.tabIndex = 0;
     resetKeyboard();
+  }
+  if (session) {
+    session.pointer = null;
+    renderCursor(session);
   }
 }
 function controlling() {
@@ -198,7 +204,10 @@ function message(text, retry = "") {
   closeChooser();
   screenCanvas.hidden = true;
   $("surface").hidden = true;
-  hideCursor();
+  cursorCanvas.hidden = true;
+  $("surface").classList.remove("local-cursor");
+  screenCanvas.classList.remove("remote-cursor");
+  if (session) session.cursor = null;
   context.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
   $("message").hidden = false;
   $("status").textContent = text;
@@ -222,43 +231,97 @@ function fit() {
                          $("stage").clientHeight / screenCanvas.height);
   $("surface").style.width = screenCanvas.width * scale + "px";
   $("surface").style.height = screenCanvas.height * scale + "px";
+  if (session?.pointer) renderCursor(session);
 }
 new ResizeObserver(fit).observe($("stage"));
 
-function hideCursor() {
-  $("cursor").hidden = true;
-  screenCanvas.classList.remove("remote-cursor");
+// In Auto only the image comes from X11. Keep its original pixel size and
+// move the hotspot with the browser pointer, without a network round trip.
+function moveLocalCursor(s, rect) {
+  const x = s.pointer.x - rect.left - s.cursor.hotX;
+  const y = s.pointer.y - rect.top - s.cursor.hotY;
+  cursorCanvas.style.transform = `translate3d(${x}px, ${y}px, 0)`;
 }
 
-// Binary tag 4 carries source-pixel coordinates, optionally followed by
-// a new bitmap and hotspot. Percentages follow scaling and full screen.
+function renderCursor(s) {
+  const mode = controlling() ? $("cursor-mode").value : "host";
+  const c = cursorCanvas, shape = s.cursor;
+  const local = mode === "auto" && !!s.pointer && !!shape?.pixels;
+  const remote = mode === "host" && !!shape?.pixels;
+  // A fully transparent cursor is legitimate for games with an in-frame
+  // pointer. Only Host and Hidden honor that in control mode.
+  screenCanvas.classList.toggle("remote-cursor", local || mode === "hidden" ||
+    (mode === "host" && !!shape));
+  $("surface").classList.toggle("local-cursor", local);
+  c.hidden = !local && !remote;
+  if (local) {
+    c.style.left = c.style.top = c.style.width = c.style.height = "";
+    moveLocalCursor(s, screenCanvas.getBoundingClientRect());
+  } else if (remote) {
+    c.style.transform = "";
+    c.style.left = 100 * (shape.x - shape.hotX) / shape.width + "%";
+    c.style.top = 100 * (shape.y - shape.hotY) / shape.height + "%";
+    c.style.width = 100 * c.width / shape.width + "%";
+    c.style.height = 100 * c.height / shape.height + "%";
+  }
+}
+
+function trackPointer(event, rect) {
+  const s = session;
+  if (!s || !controlling()) return;
+  const inside = event.clientX >= rect.left && event.clientX < rect.right &&
+                 event.clientY >= rect.top && event.clientY < rect.bottom;
+  const wasInside = !!s.pointer;
+  s.pointer = inside ? {x:event.clientX, y:event.clientY} : null;
+  if ($("cursor-mode").value !== "auto") return;
+  if (wasInside !== inside) renderCursor(s);
+  else if (inside && s.cursor?.pixels) moveLocalCursor(s, rect);
+}
+
+function leaveSurface() {
+  if (!session?.pointer) return;
+  session.pointer = null;
+  renderCursor(session);
+}
+
+// Binary tag 4 carries source-pixel coordinates, optionally followed by a
+// new bitmap and hotspot. Keep the latest host position even in local mode.
 function updateCursor(s, packet) {
   if (s.paused || packet.byteLength < 9) {
-    s.hotspot = null;
-    hideCursor();
-    return;
+    s.cursor = null;
+    $("cursor-details").textContent = "No image";
+    $("cursor-details").title = "The host pointer is outside the source or unavailable";
+    return renderCursor(s);
   }
-  const c = $("cursor");
+  const c = cursorCanvas;
   const data = new DataView(packet, 1);
   const x = data.getUint16(0), y = data.getUint16(2);
   const width = data.getUint16(4), height = data.getUint16(6);
+  if (!width || !height) return;
   if (data.byteLength >= 16) {
     const w = data.getUint16(8), h = data.getUint16(10);
-    if (data.byteLength !== 16 + 4 * w * h) return;
+    if (!w || !h || data.byteLength !== 16 + 4 * w * h) return;
     c.width = w;
     c.height = h;
-    s.hotspot = {x: data.getUint16(12), y: data.getUint16(14)};
+    const hotX = data.getUint16(12), hotY = data.getUint16(14);
     const rgba = new Uint8ClampedArray(packet, 17);
+    let pixels = 0;
+    for (let i = 3; i < rgba.length; i += 4) if (rgba[i]) pixels++;
+    s.cursor = {hotX, hotY, pixels};
     c.getContext("2d").putImageData(new ImageData(rgba, w, h), 0, 0);
+    $("cursor-details").textContent = pixels ? `${w} × ${h}` : "Transparent";
+    $("cursor-details").title = `Host image ${w} × ${h} · Hotspot (${hotX}, ${hotY}) · ${pixels} visible pixels`;
   }
-  if (!s.hotspot) return;
-  c.style.left = 100 * (x - s.hotspot.x) / width + "%";
-  c.style.top = 100 * (y - s.hotspot.y) / height + "%";
-  c.style.width = 100 * c.width / width + "%";
-  c.style.height = 100 * c.height / height + "%";
-  c.hidden = false;
-  screenCanvas.classList.add("remote-cursor");
+  if (!s.cursor) return;
+  Object.assign(s.cursor, {x, y, width, height});
+  if (data.byteLength !== 8 || !controlling() || $("cursor-mode").value === "host") renderCursor(s);
 }
+
+$("cursor-mode").onchange = () => {
+  if (!session) return;
+  renderCursor(session);
+  if (controlling()) focusKeyboard();
+};
 
 function paint(s, frame) {
   try {
@@ -334,6 +397,8 @@ function connect(jpeg = !("VideoDecoder" in window)) {
   message("Connecting…");
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/stream");
   const s = session = {ws, bytes: 0, frames: 0, queue: Promise.resolve(), last: performance.now()};
+  $("cursor-details").textContent = "No image";
+  $("cursor-details").title = "";
   s.timer = setInterval(() => stats(s), 1000);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
@@ -371,6 +436,7 @@ function openSource(item, fromDisplay = null) {
   stopPreviews();
   closeChooser();
   selected = item;
+  $("cursor-mode").value = "auto";
   previousDisplay = fromDisplay;
   $("apps-btn").hidden = item.kind !== "monitor";
   $("display-btn").hidden = !fromDisplay;
@@ -541,10 +607,13 @@ $("pick-layer").onclick = event => {
 const clamp = f => Math.max(0, Math.min(65535, Math.floor(f * 65536)));
 function pointer(event, button, down) {
   const rect = screenCanvas.getBoundingClientRect();
+  trackPointer(event, rect);
   send(JSON.stringify(["ptr", clamp((event.clientX - rect.left) / rect.width),
     clamp((event.clientY - rect.top) / rect.height), button, down]));
 }
 screenCanvas.oncontextmenu = event => event.preventDefault();
+screenCanvas.onpointerenter = event => trackPointer(event, screenCanvas.getBoundingClientRect());
+screenCanvas.onpointerleave = leaveSurface;
 screenCanvas.onpointermove = event => { if (controlling()) pointer(event, 0, false); };
 screenCanvas.onpointerdown = screenCanvas.onpointerup = event => {
   if (!controlling()) return;
@@ -663,7 +732,11 @@ $("keyboard").onchange = () => {
   releaseInputs();
   if (controlling()) focusKeyboard();
 };
-clientText.onblur = screenCanvas.onblur = screenCanvas.onpointercancel = window.onblur = releaseInputs;
+clientText.onblur = screenCanvas.onblur = releaseInputs;
+screenCanvas.onpointercancel = window.onblur = () => {
+  leaveSurface();
+  releaseInputs();
+};
 window.onpagehide = cleanup;
 
 if (key) refresh();
