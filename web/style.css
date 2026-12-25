@@ -106,7 +106,8 @@ option {background: var(--surface)}
 #info .dot {width: 6px; height: 6px; background: var(--accent); box-shadow: none}
 #stats {margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
 #notice {position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%); background: #33333e; padding: 11px 16px; border: 1px solid #555561; border-radius: 10px; font-size: 14px; pointer-events: none; width: max-content; max-width: 90%}
-#viewer:fullscreen #bar, #viewer:fullscreen #info {display: none}
+#viewer:fullscreen #bar, #viewer:fullscreen #info > :not(#volume-control) {display: none}
+#viewer:fullscreen #info {display: contents}
 @media (max-width: 780px) {
   .pair {grid-template-columns: 1fr; max-width: 400px}
   .illustration {display: none}
@@ -163,6 +164,18 @@ option {background: var(--surface)}
 #info button[aria-pressed=true] {background: #aba0ff20; color: var(--accent); border-color: #aba0ff55}
 #sound svg {width: 16px; height: 16px}
 #sound[aria-pressed=false] .waves, #sound[aria-pressed=true] .silent {display: none}
+#volume-control {display: flex; align-items: center; gap: 6px; flex-shrink: 0}
+#volume-control svg {display: none}
+#volume {width: clamp(72px, 10vw, 130px); height: 28px; margin: 0; cursor: pointer; accent-color: var(--accent)}
+#volume-level {width: 4.5ch; text-align: right; color: var(--text)}
+#viewer:fullscreen #volume-control {
+  position: absolute; z-index: 3; left: 50%; bottom: 18px; transform: translateX(-50%);
+  background: #101117ed; border: 1px solid #ffffff30; border-radius: 24px;
+  padding: 8px 16px; gap: 10px; opacity: 0; pointer-events: none; transition: opacity .15s;
+}
+#viewer:fullscreen #volume-control svg {display: block; color: var(--accent)}
+#viewer:fullscreen #volume {width: min(185px, 50vw)}
+#viewer:fullscreen #volume-control.reveal, #viewer:fullscreen #volume-control:focus-within {opacity: 1; pointer-events: auto}
 #hud {position: absolute; right: 12px; top: 12px; width: 218px; padding: 10px 13px; border-radius: 9px; background: #101117ed; border: 1px solid #ffffff30; box-shadow: 0 4px 14px #0003; color: #d3d3de; font-size: 13px; font-variant-numeric: tabular-nums; pointer-events: none; user-select: none}
 #hud div {display: flex; justify-content: space-between; line-height: 1.65}
 #hud strong {color: white; font-weight: 550}

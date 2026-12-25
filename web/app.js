@@ -404,10 +404,57 @@ $("hud-btn").onclick = () => {
   if (controlling()) focusKeyboard();
 };
 
+const volume = $("volume");
+const volumeControl = $("volume-control");
+let volumeTimer;
+try {
+  const saved = localStorage.getItem("xshare-volume");
+  if (saved !== null && /^\d{1,3}$/.test(saved) && Number(saved) <= 100) volume.value = saved;
+} catch { /* Storage can be disabled. Keep the in-page setting. */ }
+
+function updateVolume() {
+  const label = volume.value + "%";
+  $("volume-level").value = label;
+  volume.setAttribute("aria-valuetext", label);
+  const sound = session?.sound;
+  if (!sound) return;
+  // Ramp the shared output so changes also affect already scheduled audio.
+  const gain = sound.master.gain, now = sound.ctx.currentTime;
+  const current = gain.value;
+  gain.cancelScheduledValues(now);
+  gain.setValueAtTime(current, now);
+  gain.linearRampToValueAtTime(volume.valueAsNumber / 100, now + .015);
+}
+updateVolume();
+volume.oninput = updateVolume;
+volume.onchange = () => {
+  try { localStorage.setItem("xshare-volume", volume.value); } catch { /* Optional preference. */ }
+};
+volume.onpointerup = () => {
+  if (controlling()) focusKeyboard();
+  else volume.blur();
+};
+
+function revealVolume() {
+  clearTimeout(volumeTimer);
+  volumeControl.classList.add("reveal");
+  volumeTimer = setTimeout(() => volumeControl.classList.remove("reveal"), 2000);
+}
+document.addEventListener("fullscreenchange", () => {
+  if (document.fullscreenElement && session?.sound) revealVolume();
+  else volumeControl.classList.remove("reveal");
+});
+$("viewer").addEventListener("pointermove", event => {
+  if (document.fullscreenElement && session?.sound && !event.buttons &&
+      event.clientY > innerHeight - 80 && Math.abs(event.clientX - innerWidth / 2) < 160)
+    revealVolume();
+});
+
 function soundButton(active, waiting = false) {
   const app = selected?.kind === "window";
   const label = app ? "App sound" : "Desktop sound";
   $("sound").setAttribute("aria-pressed", active);
+  volumeControl.hidden = !active;
   $("sound").querySelector("span").textContent = waiting ? "Waiting for audio" : label;
   $("sound").title = !supportsAudio ? "Audio unavailable on this server or browser" :
     active ? "Stop streaming sound" : app ? "Listen to this application's playback, including shared tabs or windows" :
@@ -435,7 +482,10 @@ $("sound").onclick = async () => {
   if (s.sound) return stopSound(s);
   try {
     const ctx = new AudioContext({latencyHint:"interactive"});
-    s.sound = {ctx, tracks:new Map()};
+    const master = ctx.createGain();
+    master.gain.value = volume.valueAsNumber / 100;
+    master.connect(ctx.destination);
+    s.sound = {ctx, master, tracks:new Map()};
     soundButton(true, true);
     await ctx.resume();
     if (session === s && s.sound?.ctx === ctx) send("audio-on");
@@ -472,7 +522,7 @@ function playAudio(s, packet) {
             frame.copyTo(buffer.getChannelData(i), {planeIndex:i, format:"f32-planar"});
           const src = ctx.createBufferSource();
           src.buffer = buffer;
-          src.connect(ctx.destination);
+          src.connect(sound.master);
           if (track.next < ctx.currentTime) track.next = ctx.currentTime + .05;
           src.start(track.next);
           track.next += buffer.duration;

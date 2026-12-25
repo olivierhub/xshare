@@ -10,6 +10,20 @@ const assert = require("node:assert/strict");
     page.on("pageerror", e => console.error("Page error",e));
     // Measure samples actually decoded and scheduled by Web Audio in Chrome.
     await page.addInitScript(() => {
+      // Tap the signal going to the speakers, after the volume control.
+      const connect = AudioNode.prototype.connect;
+      AudioNode.prototype.connect = function(destination, ...args) {
+        if (destination instanceof AudioDestinationNode) {
+          const meter = this.context.createAnalyser();
+          connect.call(this, meter);
+          const data = new Float32Array(meter.fftSize);
+          window.peak = () => {
+            meter.getFloatTimeDomainData(data);
+            return Math.max(...data);
+          };
+        }
+        return connect.call(this, destination, ...args);
+      };
       const start = AudioBufferSourceNode.prototype.start;
       window.levels = [];
       AudioBufferSourceNode.prototype.start = function(...args) {
@@ -32,7 +46,9 @@ const assert = require("node:assert/strict");
       await page.locator("#grid .tile").filter({hasText:"Sound fixture"}).click();
       await page.waitForSelector("#screen");
       assert.equal(await page.getAttribute("#sound","aria-pressed"),"false");
+      assert(await page.isHidden("#volume"));
       await page.click("#sound");
+      assert.equal(await page.inputValue("#volume"),"100");
       await page.waitForTimeout(1000);
       assert.equal(await page.evaluate(() => levels.length),0);
       console.log("play");
@@ -40,6 +56,34 @@ const assert = require("node:assert/strict");
       let samples = await page.evaluate(() => levels);
       assert(samples.some(([app]) => app > .05), "App audio missing");
       assert(samples.every(([,other]) => other < .02), "Unrelated app leaked");
+      await page.waitForFunction(() => window.peak?.() > .2);
+      await page.fill("#volume", "50");
+      await page.waitForFunction(() => peak() > .1 && peak() < .15);
+      assert.equal(await page.textContent("#volume-level"), "50%");
+      if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS + "/volume.png"});
+      await page.click("#control");
+      await page.click("#fullscreen");
+      await page.waitForFunction(() => document.fullscreenElement &&
+        getComputedStyle(document.getElementById("volume-control")).opacity === "0");
+      await page.mouse.move(625,760);
+      await page.waitForFunction(() => getComputedStyle(document.getElementById("volume-control")).opacity === "1");
+      if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS + "/volume-full.png"});
+      const slider = await page.locator("#volume").boundingBox();
+      await page.mouse.move(slider.x + slider.width / 2, slider.y + slider.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(slider.x + slider.width - 3, slider.y + slider.height / 2, {steps:5});
+      await page.mouse.up();
+      assert.equal(await page.inputValue("#volume"), "100");
+      assert.equal(await page.evaluate(() => document.activeElement.id), "client-text");
+      await page.locator("#volume").press("Home");
+      const before = await page.evaluate(() => levels.length);
+      await page.waitForFunction(n => levels.length > n + 10 && peak() === 0, before);
+      assert.equal(await page.getAttribute("#sound","aria-pressed"),"true");
+      await page.locator("#volume").press("End");
+      await page.waitForFunction(() => peak() > .2);
+      await page.fill("#volume","50");
+      await page.evaluate(() => document.exitFullscreen());
+      console.log("Playback levels, local silence and full-screen controls OK");
       await page.click("#hud-btn");
       await page.waitForFunction(() => parseFloat(document.getElementById("hud-rate").textContent) > 0);
       console.log("Waiting for playback, app audio isolation, Opus decoding and HUD OK");
@@ -47,12 +91,16 @@ const assert = require("node:assert/strict");
       await page.waitForFunction(() => document.getElementById("sound").textContent.includes("Waiting"));
       await page.click("#sound");
       assert.equal(await page.getAttribute("#sound","aria-pressed"),"false");
+      assert(await page.isHidden("#volume"));
       await page.click("#back-btn");
+      await page.reload();
+      await page.waitForSelector("#grid .tile");
       await page.click("#monitor-tab");
       await page.click("#grid .tile");
       await page.waitForSelector("#screen");
       await page.evaluate(() => levels.length=0);
       await page.click("#sound");
+      assert.equal(await page.inputValue("#volume"),"50");
       await page.waitForFunction(() => levels.some(([,other]) => other > .05));
       await page.click("#back-btn");
       await page.waitForSelector("#grid .tile");

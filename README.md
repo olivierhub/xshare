@@ -34,6 +34,7 @@ Separate windows without this relationship remain independent sources. For examp
 
 Sound travels from the host to Chrome. Playback continues on the host. Xshare does not use a microphone or change audio routing. Changing sources, restarting capture or minimizing a shared window stops the audio session.
 
+- When sound is on, use the **volume slider** in the bottom bar. In full screen, move the pointer to the bottom center to reveal it. Chrome remembers the level for this site. The slider changes only this browser's playback. At **0%** audio continues streaming silently. Click the sound button to stop receiving audio.
 - **App sound** uses the X11 client's local process ID and monitors up to eight playback streams from that process or its children. The client mixes them. Several browser tabs or windows can share the same audio process, so this is application-level isolation. A separate process outside that tree may be missed. **Waiting for audio** means no matching output is available yet. Xshare never substitutes desktop audio for missing app audio.
 - **Desktop sound** plays the host's default output mix, including apps on other monitors.
 - Use `./xshare --no-audio` to prevent clients from requesting sound. Otherwise even a view-only client can enable it. For a link limited to a particular window, consider whether audio from other windows of that app should be shared.

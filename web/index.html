@@ -157,6 +157,11 @@
       <button id="sound" aria-pressed="false" aria-label="Stream sound" disabled>
         <svg viewBox="0 0 24 24"><use href="#speaker"/><path class="silent" d="m16 9 6 6m0-6-6 6"/><path class="waves" d="M16 8q4 4 0 8m3-11q7 7 0 14"/></svg><span>App sound</span>
       </button>
+      <div id="volume-control" hidden title="Playback volume on this device">
+        <svg aria-hidden="true"><use href="#speaker"/></svg>
+        <input id="volume" type="range" min="0" max="100" value="100" aria-label="Playback volume">
+        <output id="volume-level" for="volume">100%</output>
+      </div>
       <button id="hud-btn" aria-pressed="false" aria-controls="hud" title="Toggle stream statistics">HUD</button>
       <span id="stats"></span>
     </div>
