@@ -45,15 +45,38 @@ class ControlsTest(unittest.IsolatedAsyncioTestCase):
             messages = [*events, "control", *events, "paste a\0b", "watch", *events]
             ws.__aiter__.return_value = [MagicMock(type=WSMsgType.TEXT, data=m) for m in messages]
             await server.receive_controls(ws, proc, view_only, None, window, clipboard)
-            commands = [args[0][0] for args in proc.stdin.write.call_args_list]
+            commands = [bytes(args[0][0]) for args in proc.stdin.write.call_args_list]
             expected = []
             if not view_only:
                 expected.append(b"focus\n")
                 if clipboard:
-                    expected.extend([b"copy\n", f"paste {text.encode().hex()}\n".encode()])
+                    expected.extend([b"copy\n", f"paste text {len(text.encode())}\n".encode(), text.encode()])
                 if window:
                     expected.append(b"resize 1200 800\n")
                 expected.append(b"release\n")
+            self.assertEqual(commands, expected)
+
+    async def test_binary_clipboard(self):
+        data = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + b"\nresize 200 200\0" * 10000
+        header = f'["paste","png",{len(data)}]'
+        chunks = [data[i:i+65536] for i in range(0, len(data), 65536)]
+        for enabled in (False, True):
+            ws, proc = MagicMock(), MagicMock()
+            ws.send_str, proc.stdin.drain = AsyncMock(), AsyncMock()
+            messages = [header, *chunks, "control", header, chunks[0], "watch", *chunks[1:],
+                        "control", '["paste","png",33554433]', b"too large",
+                        '["paste","png",3]', b"bad", '["paste","text",2]', b"overflow",
+                        '["paste","text",2]', b"a\xff", '["paste","text",2]', b"a\0",
+                        '["paste","text",2]', b"\xc3", b"\xa9", header, *chunks]
+            ws.__aiter__.return_value = [
+                MagicMock(type=WSMsgType.BINARY if isinstance(m, bytes) else WSMsgType.TEXT, data=m)
+                for m in messages]
+            await server.receive_controls(ws, proc, False, None, True, enabled)
+            commands = b"".join(args[0][0] for args in proc.stdin.write.call_args_list)
+            expected = b"focus\nrelease\nfocus\n"
+            if enabled:
+                expected += b"paste text 2\n\xc3\xa9"
+                expected += f"paste png {len(data)}\n".encode() + data
             self.assertEqual(commands, expected)
 
 

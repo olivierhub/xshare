@@ -109,27 +109,56 @@
     <button id="return" class="primary">Bring back here</button>
   </main>
   <section id="viewer" hidden>
-    <div id="bar" class="row">
-      <button id="back-btn" title="Back to sources"><svg><use href="#back"/></svg><span>Sources</span></button>
-      <div id="current"></div>
-      <button id="apps-btn" title="Choose a window from this desktop" aria-expanded="false" aria-controls="app-switcher" hidden>
-        <svg><use href="#windows"/></svg>Apps
+    <div id="controls">
+      <button id="toolbar-tab" hidden aria-controls="bar info" aria-expanded="false" aria-label="Show controls">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </button>
-      <button id="display-btn" hidden><svg><use href="#display"/></svg><span></span></button>
-      <div class="row options">
-        <select id="keyboard" title="Keyboard mapping" aria-label="Keyboard mapping" hidden>
-          <option value="typed">Client layout</option><option value="physical">Physical keys</option>
-        </select>
-        <select id="quality" title="Maximum resolution" aria-label="Maximum resolution">
-          <option value="720">720p</option><option value="1080" selected>1080p</option>
-          <option value="1440">1440p</option><option value="2160">4K</option>
-        </select>
-        <select id="rate" title="Maximum frame rate" aria-label="Maximum frame rate">
-          <option value="15">15 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option>
-        </select>
-        <button id="control" aria-pressed="false" title="Bring the window forward and use the desktop keyboard and mouse"><svg><use href="#pointer"/></svg><span>Control</span></button>
-        <button id="detach" class="icon" title="Detach to a separate window" aria-label="Detach"><svg><use href="#detach-icon"/></svg></button>
-        <button id="fullscreen" class="icon" title="Full screen" aria-label="Full screen"><svg><use href="#full"/></svg></button>
+      <div id="bar" class="row" role="group" aria-label="Viewer controls">
+        <div class="row source-tools">
+          <button id="back-btn" aria-label="Back to sources" title="Back to sources"><svg><use href="#back"/></svg><span>Sources</span></button>
+          <div id="current"></div>
+          <button id="apps-btn" title="Choose a window from this desktop" aria-expanded="false" aria-controls="app-switcher" hidden>
+            <svg><use href="#windows"/></svg>Apps
+          </button>
+          <button id="display-btn" hidden><svg><use href="#display"/></svg><span></span></button>
+        </div>
+        <div class="row settings-tools">
+          <select id="quality" title="Maximum resolution" aria-label="Maximum resolution">
+            <option value="720">720p</option><option value="1080" selected>1080p</option>
+            <option value="1440">1440p</option><option value="2160">4K</option>
+          </select>
+          <select id="rate" title="Maximum frame rate" aria-label="Maximum frame rate">
+            <option value="15">15 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option>
+          </select>
+          <button id="hud-btn" aria-pressed="false" aria-controls="hud" title="Toggle stream statistics">HUD</button>
+          <button id="sound" aria-pressed="false" aria-label="Stream sound" disabled>
+            <svg viewBox="0 0 24 24"><use href="#speaker"/><path class="silent" d="m16 9 6 6m0-6-6 6"/><path class="waves" d="M16 8q4 4 0 8m3-11q7 7 0 14"/></svg><span>App sound</span>
+          </button>
+          <div id="volume-control" hidden title="Playback volume on this device">
+            <input id="volume" type="range" min="0" max="100" value="100" aria-label="Playback volume">
+            <output id="volume-level" for="volume">100%</output>
+          </div>
+        </div>
+        <div id="input-tools" class="row" hidden>
+          <select id="keyboard" title="Keyboard mapping" aria-label="Keyboard mapping" hidden>
+            <option value="typed">Client layout</option><option value="physical">Physical keys</option>
+          </select>
+          <label id="cursor-controls">Cursor
+            <select id="cursor-mode" aria-label="Cursor mode">
+              <option value="auto" title="Follow your mouse with the app's cursor, using an arrow if it disappears">Auto</option>
+              <option value="host" title="Match the desktop's cursor position, size and visibility">Host</option>
+              <option value="arrow" title="Always use the browser's arrow">Arrow</option>
+              <option value="hidden" title="For games that draw their own cursor in the video">Hidden</option>
+            </select>
+          </label>
+          <button id="resize" aria-pressed="false" title="Resize the host window to match the viewer’s display pixels" hidden>Auto-resize<span></span></button>
+          <button id="clipboard" aria-pressed="false" title="Transfer text or PNG images with Ctrl+C, Ctrl+X and Ctrl+V" hidden>Clipboard</button>
+        </div>
+        <div class="row window-tools">
+          <button id="control" aria-label="Control" aria-pressed="false" title="Bring the window forward and use the desktop keyboard and mouse"><svg><use href="#pointer"/></svg><span>Control</span></button>
+          <button id="detach" class="icon" title="Detach to a separate window" aria-label="Detach"><svg><use href="#detach-icon"/></svg></button>
+          <button id="fullscreen" class="icon" title="Full screen" aria-label="Full screen"><svg><use href="#full"/></svg></button>
+        </div>
       </div>
     </div>
     <div id="stage">
@@ -163,26 +192,7 @@
     </div>
     <div id="info" class="row">
       <span class="dot"></span><span id="mode">View only</span>
-      <button id="resize" aria-pressed="false" title="Resize the host window to match the viewer’s display pixels" hidden>Auto-resize<span></span></button>
-      <button id="clipboard" aria-pressed="false" title="Transfer plain text with Ctrl+C, Ctrl+X and Ctrl+V" hidden>Clipboard</button>
-      <label id="cursor-controls" hidden>Cursor
-        <select id="cursor-mode" aria-label="Cursor mode">
-          <option value="auto" title="Follow your mouse with the app's cursor, using an arrow if it disappears">Auto</option>
-          <option value="host" title="Match the desktop's cursor position, size and visibility">Host</option>
-          <option value="arrow" title="Always use the browser's arrow">Arrow</option>
-          <option value="hidden" title="For games that draw their own cursor in the video">Hidden</option>
-        </select>
-        <span id="cursor-details"></span>
-      </label>
-      <button id="sound" aria-pressed="false" aria-label="Stream sound" disabled>
-        <svg viewBox="0 0 24 24"><use href="#speaker"/><path class="silent" d="m16 9 6 6m0-6-6 6"/><path class="waves" d="M16 8q4 4 0 8m3-11q7 7 0 14"/></svg><span>App sound</span>
-      </button>
-      <div id="volume-control" hidden title="Playback volume on this device">
-        <svg aria-hidden="true"><use href="#speaker"/></svg>
-        <input id="volume" type="range" min="0" max="100" value="100" aria-label="Playback volume">
-        <output id="volume-level" for="volume">100%</output>
-      </div>
-      <button id="hud-btn" aria-pressed="false" aria-controls="hud" title="Toggle stream statistics">HUD</button>
+      <span id="cursor-info" hidden>Cursor <span id="cursor-details"></span></span>
       <span id="stats"></span>
     </div>
   </section>

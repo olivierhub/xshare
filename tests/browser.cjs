@@ -171,10 +171,18 @@ async function keyboardTest(page, url) {
     await page.click("#fullscreen");
     await page.waitForFunction(() => !!document.fullscreenElement);
     assert(await page.isVisible("#hud"));
-    await page.evaluate(() => document.exitFullscreen());
+    await page.waitForSelector("#toolbar-tab");
+    assert(await page.isHidden("#bar"));
+    await page.click("#toolbar-tab");
+    assert(await page.isVisible("#bar #hud-btn"));
+    await page.click("#fullscreen");
+    await page.waitForFunction(() => !document.fullscreenElement);
     await page.click("#hud-btn");
     assert(await page.isHidden("#hud"));
     await page.click("#control");
+    assert.equal(await page.locator("#info :is(button,input,select)").count(), 0);
+    for (const id of ["resize","clipboard","sound","cursor-mode","keyboard","hud-btn"])
+      assert(await page.isVisible("#bar #" + id));
     await wait(250);
     await page.click("#screen");
     await color([0,188,96]);
@@ -226,6 +234,20 @@ async function keyboardTest(page, url) {
     await page.waitForSelector("#detached");
     await page.waitForFunction(() => detached.document.querySelector("#resize span").textContent === "1:1");
     assert(await page.evaluate(() => detached.document.getElementById("viewer").classList.contains("compact")));
+    const detachedTab = () => page.evaluate(() => {
+      const doc = detached.document;
+      doc.getElementById("toolbar-tab").click();
+      return doc.getElementById("stage").clientHeight;
+    });
+    const height = await page.evaluate(() => {
+      const doc = detached.document;
+      if (!doc.getElementById("bar").hidden) throw new Error("Toolbar should start closed");
+      return doc.getElementById("stage").clientHeight;
+    });
+    assert.equal(await detachedTab(), height);
+    await wait(2600);
+    assert(await page.evaluate(() => !!detached.document.getElementById("clipboard").offsetWidth));
+    assert.equal(await detachedTab(), height);
     cmd("paint");
     await page.waitForFunction(() => {
       const pixels = detached.document.getElementById("screen").getContext("2d").getImageData(25,25,1,1);
@@ -298,6 +320,10 @@ async function keyboardTest(page, url) {
       headless:false, chromiumSandbox:true, args:["--ozone-platform=x11"]});
     const hostPage = await hostBrowser.newPage({viewport:{width:1080,height:720}});
     hostPage.setDefaultTimeout(5000);
+    // Provide a secure origin for the host's Clipboard API, entirely inside the fixture.
+    await hostPage.route("http://localhost/**", route => route.fulfill({contentType:"text/html", body:"<body></body>"}));
+    await hostPage.goto("http://localhost/");
+    await hostPage.context().grantPermissions(["clipboard-write"], {origin:"http://localhost"});
     await hostPage.setContent('<title>Jade sample</title><body style="background:#00bf88"><input style="position:fixed;left:40%;top:40%;width:20%;height:20%;background:#00bf88">');
     // The browser can finish loading the page before Openbox publishes its window.
     for (let i=0; i<50; ++i) {
@@ -341,7 +367,7 @@ async function keyboardTest(page, url) {
     await page.keyboard.press("Control+a");
     await page.keyboard.press("Control+c");
     await expectClipboard("été" + accents);
-    const pasted = "Client → host 🎨 €".repeat(220);
+    const pasted = "Client → host 🎨 €".repeat(6000);
     await page.evaluate(text => navigator.clipboard.writeText(text), pasted);
     await page.keyboard.press("Control+v");
     await hostPage.waitForFunction(text => document.querySelector("input").value === text, pasted);
@@ -350,6 +376,53 @@ async function keyboardTest(page, url) {
     await page.keyboard.press("Control+x");
     await hostPage.waitForFunction(() => document.querySelector("input").value === "");
     await expectClipboard(pasted);
+    // Force multi-chunk WebSocket and X11 transfers in both directions. The
+    // browsers can re-encode PNGs, so compare decoded pixels, not the files.
+    await hostPage.evaluate(() => {
+      document.addEventListener("paste", event => {
+        event.preventDefault();
+        const file = event.clipboardData.files[0];
+        if (file?.type === "image/png") window.pastedPNG = file;
+      }, {once:true});
+      document.addEventListener("copy", event => {
+        event.preventDefault();
+        navigator.clipboard.write([new ClipboardItem({"image/png":window.pastedPNG})]);
+      }, {once:true});
+    });
+    const imageSize = await page.evaluate(async () => {
+      const canvas = new OffscreenCanvas(1024, 768);
+      const ctx = canvas.getContext("2d");
+      const pixels = ctx.createImageData(canvas.width, canvas.height);
+      for (let i=0; i<pixels.data.length; i+=65536)
+        crypto.getRandomValues(pixels.data.subarray(i,i+65536));
+      for (let i=3; i<pixels.data.length; i+=4) pixels.data[i] = 255;
+      ctx.putImageData(pixels,0,0);
+      window.original = pixels.data;
+      const png = await canvas.convertToBlob();
+      await navigator.clipboard.write([new ClipboardItem({"image/png":png})]);
+      return png.size;
+    });
+    assert(imageSize > 1024*1024);
+    await page.keyboard.press("Control+v");
+    await hostPage.waitForFunction(() => window.pastedPNG?.size > 1024*1024);
+    await page.evaluate(() => navigator.clipboard.writeText("waiting for host image"));
+    await page.keyboard.press("Control+c");
+    const matches = await page.evaluate(async () => {
+      for (let i=0; i<75; ++i) {
+        const [item] = await navigator.clipboard.read();
+        if (item.types.includes("image/png")) {
+          const bitmap = await createImageBitmap(await item.getType("image/png"));
+          const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+          ctx.drawImage(bitmap,0,0);
+          const pixels = ctx.getImageData(0,0,bitmap.width,bitmap.height).data;
+          return bitmap.width === 1024 && bitmap.height === 768 && pixels.every((v,k) => v === original[k]);
+        }
+        await new Promise(resolve => setTimeout(resolve,80));
+      }
+      return false;
+    });
+    assert(matches, "Missing or corrupted PNG");
+    console.log("PNG clipboard round trip OK,",imageSize,"bytes");
     await page.click("#clipboard");
     await page.evaluate(() => navigator.clipboard.writeText("local only"));
     await page.keyboard.type("host only");

@@ -1,5 +1,6 @@
 """Small single-user web gateway. All X11 work stays in short-lived worker processes."""
 import asyncio
+import codecs
 import inspect
 import json
 import os
@@ -20,7 +21,8 @@ from settings import FPS, HEIGHTS, parse_args
 BASE = Path(__file__).resolve().parent
 HELPER = BASE / "xshare-capture"
 PIPE = asyncio.subprocess.PIPE
-CLIPBOARD_LIMIT = 64 * 1024
+CLIPBOARD_LIMIT = 32 * 1024 * 1024
+CLIPBOARD_CHUNK = 64 * 1024
 
 # Physical evdev positions identify held keys even when their characters change.
 KEYS = {}
@@ -128,7 +130,7 @@ def input_command(message, *, window=False):
 async def send_video(ws, proc, sound):
     while True:
         length = int.from_bytes(await proc.stdout.readexactly(4), "big")
-        if not 1 < length <= 32 * 1024 * 1024:
+        if not 1 < length <= 32 * 1024 * 1024 + 1:
             raise ValueError("Invalid frame")
         packet = await proc.stdout.readexactly(length)
         if packet[0] == 0:
@@ -139,9 +141,49 @@ async def send_video(ws, proc, sound):
             await ws.send_bytes(packet)
 
 
+async def paste(ws, proc, kind, data):
+    view = memoryview(data)
+    if kind == "png":
+        valid = data.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+    else:
+        # Validate without allocating a second, potentially much larger string.
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        try:
+            for offset in range(0, len(view), CLIPBOARD_CHUNK):
+                decoder.decode(view[offset:offset + CLIPBOARD_CHUNK])
+            decoder.decode(b"", final=True)
+            valid = b"\0" not in data
+        except UnicodeDecodeError:
+            valid = False
+    if not valid or not 0 < len(data) <= CLIPBOARD_LIMIT:
+        await ws.send_str("clipboard-unavailable")
+        return
+    # Only the length and validated format go into the line protocol.
+    proc.stdin.write(f"paste {kind} {len(data)}\n".encode("ascii"))
+    for offset in range(0, len(view), CLIPBOARD_CHUNK):
+        proc.stdin.write(view[offset:offset + CLIPBOARD_CHUNK])
+        await proc.stdin.drain()
+
+
 async def receive_controls(ws, proc, view_only, sound, window, clipboard):
     enabled = False
+    upload = None
     async for msg in ws:
+        # A paste header is followed immediately by bounded binary chunks.
+        # Any other command (including loss of control) cancels the partial paste.
+        if msg.type == WSMsgType.BINARY:
+            if upload is None:
+                continue
+            if not 0 < len(msg.data) <= CLIPBOARD_CHUNK or len(upload) + len(msg.data) > size:
+                upload = None
+                await ws.send_str("clipboard-unavailable")
+                continue
+            upload.extend(msg.data)
+            if len(upload) == size:
+                await paste(ws, proc, kind, upload)
+                upload = None
+            continue
+        upload = None
         if msg.type != WSMsgType.TEXT:
             break
         command = None
@@ -159,14 +201,20 @@ async def receive_controls(ws, proc, view_only, sound, window, clipboard):
                 if clipboard:
                     command = "copy"
             elif enabled and msg.data.startswith("paste "):
-                # The worker protocol is line-oriented. Never interpolate clipboard text.
-                data = msg.data[6:].encode()
-                if clipboard and 0 < len(data) <= CLIPBOARD_LIMIT and b"\0" not in data:
-                    command = "paste " + data.hex()
-                else:
-                    await ws.send_str("clipboard-unavailable")
+                # Compatibility with the original text-only viewer.
+                if clipboard:
+                    await paste(ws, proc, "text", msg.data[6:].encode())
             elif enabled and len(msg.data) <= 1024:
-                command = input_command(json.loads(msg.data), window=window)
+                message = json.loads(msg.data)
+                if isinstance(message, list) and message[:1] == ["paste"]:
+                    if (clipboard and len(message) == 3 and message[1] in ("text", "png") and
+                            type(message[2]) is int and 0 < message[2] <= CLIPBOARD_LIMIT):
+                        _, kind, size = message
+                        upload = bytearray()
+                    else:
+                        await ws.send_str("clipboard-unavailable")
+                else:
+                    command = input_command(message, window=window)
         if command:
             proc.stdin.write((command + "\n").encode("ascii"))
             await proc.stdin.drain()
@@ -251,6 +299,7 @@ class Gateway:
                                       "viewOnly": self.view_only, "pinned": bool(self.pinned),
                                       "typedKeys": True, "clientLayout": True, "resize": not self.view_only,
                                       "audio": self.allow_audio, "clipboard": self.clipboard,
+                                      "clipboardLimit": CLIPBOARD_LIMIT if self.clipboard else 0,
                                       "metrics": True, "defaults": self.defaults})
         xid = request.match_info["xid"]
         async with self.thumbnails:
@@ -268,7 +317,7 @@ class Gateway:
             return web.Response(body=data[5:], content_type="image/jpeg")
 
     async def socket(self, request):
-        limit = CLIPBOARD_LIMIT + 7 if self.clipboard else 1024
+        limit = CLIPBOARD_CHUNK + 7 if self.clipboard else 1024
         ws = web.WebSocketResponse(heartbeat=15, max_msg_size=limit, compress=False)
         await ws.prepare(request)
         self.sockets[ws] = asyncio.current_task()

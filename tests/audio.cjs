@@ -63,10 +63,10 @@ const assert = require("node:assert/strict");
       if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS + "/volume.png"});
       await page.click("#control");
       await page.click("#fullscreen");
-      await page.waitForFunction(() => document.fullscreenElement &&
-        getComputedStyle(document.getElementById("volume-control")).opacity === "0");
-      await page.mouse.move(625,760);
-      await page.waitForFunction(() => getComputedStyle(document.getElementById("volume-control")).opacity === "1");
+      await page.waitForSelector("#toolbar-tab");
+      assert(await page.isHidden("#volume"));
+      await page.click("#toolbar-tab");
+      await page.waitForSelector("#bar #volume");
       if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS + "/volume-full.png"});
       const slider = await page.locator("#volume").boundingBox();
       await page.mouse.move(slider.x + slider.width / 2, slider.y + slider.height / 2);

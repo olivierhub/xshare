@@ -22,9 +22,9 @@ Open the private link printed in the terminal. The launcher builds the native he
 - Streams start in **View only**. Press **Control** to bring the window forward, then click inside it to type, drag, scroll or right-click. Press Control again to release input.
 - For sharper text, enable **Control** and **Auto-resize** on a window. This resizes the actual host app. **1:1** means each video pixel maps to one display pixel. See [Fitting a window](#fitting-a-window).
 - Use **Detach** next to Full screen to move the live stream into a floating window. You can also [install Xshare](#install-and-detach) for a standalone app window.
-- For plain text, turn on **Control** and **Clipboard** with **Client layout** selected. Use **Ctrl+C**, **Ctrl+X** and **Ctrl+V** in the streamed app. See [Clipboard](#clipboard).
+- To transfer text or images, turn on **Control** and **Clipboard** with **Client layout** selected. Use **Ctrl+C**, **Ctrl+X** and **Ctrl+V** in the streamed app. See [Clipboard](#clipboard).
 - **Client layout** is the default. Type as you would in a local Chrome text field. On French AZERTY, press the dead `^` key followed by Space for `^`, or by `e` for `ê`. Chrome finishes composing text locally. Xshare sends shortcuts and navigation as key events. For games that depend on key positions or holding a letter down, choose **Physical keys**.
-- With **Control** on, the **Cursor** menu in the bottom bar changes how the pointer appears. The setting applies immediately. Choose a mode before entering full screen or press **Esc** to show the controls again.
+- With **Control** on, use the **Cursor** menu in the top toolbar to change how the pointer appears. The setting applies immediately.
 - Use **HUD** to overlay live stream statistics, including in full screen. Click it again to hide the overlay.
 - Click **App sound** to hear the selected application, or **Desktop sound** while sharing a monitor. Sound starts off. Click the button again to stop listening.
 - Choose a maximum resolution and frame rate. The default is 1080p at up to 30 fps. Changing either restarts capture in view-only mode. The stream preserves aspect ratio, so portrait and ultrawide sources may use fewer pixels. Static sources can show 0 fps while connected.
@@ -44,11 +44,11 @@ Open Xshare over trusted HTTPS or on a loopback address, including through an SS
 
 **Detach** uses Chrome's Document Picture-in-Picture window when available. Other browsers can open a separate pop-up. Keep the original page open. Close the floating window or choose **Bring back here** on the original page to return without reconnecting. The browser controls the outer window frame and may show the site address.
 
-Installed and detached viewers hide both toolbars after a few seconds. Move the pointer to the top center to bring them back. The bars overlay the video so revealing them keeps the same window size.
+In an installed app, a detached window or full screen, click the small arrow tab at the top center to open the toolbar. It stays open until you click the tab again. All controls are at the top. The bottom strip shows the control mode, cursor details and stream statistics. Both overlay the video without resizing the host window.
 
 ### Clipboard
 
-Clipboard transfer starts off. With **Clipboard** on, copy or cut a selection in the focused app to put it on the browser device's clipboard. Paste sends the browser's plain text to the X11 clipboard and presses Ctrl+V in the app. Each transfer can contain up to 64 KiB of UTF-8 text. Images, files, rich text and the X11 middle-click selection are unsupported. Apps with different shortcuts, including some terminals, may not support these actions.
+Clipboard transfer starts off. With **Clipboard** on, copy or cut a selection in the focused app to put it on the browser device's clipboard. Paste sends the browser clipboard contents to X11 and presses Ctrl+V in the app. Each transfer can contain up to **32 MiB** of UTF-8 text or one PNG image. If both formats are available, Xshare uses the image. For example, copy a screenshot on one device and paste it into an image editor on the other. The receiving app must support image paste. Files, rich text and the X11 middle-click selection are unsupported. Apps with different shortcuts, including some terminals, may not support these actions.
 
 Xshare listens for a new X11 clipboard selection briefly after a copy or cut. The clipboard is shared across the whole desktop, even for a pinned window. Pasting replaces its contents. Browser clipboard permissions and focus can affect transfers. Switching keyboard modes or releasing Control turns transfer off. To prevent clients from requesting transfers, use `--no-clipboard` or set `clipboard = false` under `[stream]`.
 
@@ -62,7 +62,7 @@ Separate windows without this relationship remain independent sources. For examp
 
 Sound travels from the host to Chrome. Playback continues on the host. Xshare does not use a microphone or change audio routing. Changing sources, restarting capture or minimizing a shared window stops the audio session.
 
-- When sound is on, use the **volume slider** in the bottom bar. In full screen, move the pointer to the bottom center to reveal it. Chrome remembers the level for this site. The slider changes only this browser's playback. At **0%** audio continues streaming silently. Click the sound button to stop receiving audio.
+- When sound is on, use the **volume slider** in the top toolbar. In full screen, click the top tab to reveal it. Chrome remembers the level for this site. The slider changes only this browser's playback. At **0%** audio continues streaming silently. Click the sound button to stop receiving audio.
 - **App sound** uses the X11 client's local process ID and monitors up to eight playback streams from that process or its children. The client mixes them. Several browser tabs or windows can share the same audio process, so this is application-level isolation. A separate process outside that tree may be missed. **Waiting for audio** means no matching output is available yet. Xshare never substitutes desktop audio for missing app audio.
 - **Desktop sound** plays the host's default output mix, including apps on other monitors.
 - Use `./xshare --no-audio` to prevent clients from requesting sound. Otherwise even a view-only client can enable it. For a link limited to a particular window, consider whether audio from other windows of that app should be shared.

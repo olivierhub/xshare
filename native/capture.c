@@ -233,20 +233,53 @@ static bool grab(Source *s, int fps, int limit, const char *codec) {
 }
 
 static bool commands(Source *s, int *pending, bool paused) {
-    static char buf[2 * CLIPBOARD_LIMIT + 4096];
-    static size_t used;
+    static char buf[16384];
+    static size_t used, size, received;
+    static unsigned char *payload;
+    static bool image;
     ssize_t n = read(STDIN_FILENO, buf + used, sizeof(buf) - used);
-    if (n <= 0)
+    if (n <= 0) {
+        free(payload);
         return false;
-    size_t previous = used;
+    }
     used += n;
     size_t start = 0;
-    for (size_t i = previous; i < used; ++i) {
-        if (buf[i] != '\n')
+    while (start < used) {
+        // Clipboard bytes can include any command delimiter. Even when paused,
+        // consume the entire announced length before interpreting more lines.
+        if (payload) {
+            size_t count = used - start;
+            if (count > size - received)
+                count = size - received;
+            memcpy(payload + received, buf + start, count);
+            start += count;
+            received += count;
+            if (received == size) {
+                if (paused)
+                    free(payload);
+                else
+                    handle_paste(s, image, payload, size);
+                payload = NULL;
+            }
             continue;
-        buf[i] = 0;
-        const char *line = buf + start;
-        if (!strcmp(line, "ack")) {
+        }
+        char *line = buf + start;
+        char *end = memchr(line, '\n', used - start);
+        if (!end)
+            break;
+        *end = 0;
+        start = end - buf + 1;
+        if (!strncmp(line, "paste ", 6)) {
+            char type[5];
+            if (sscanf(line, "paste %4s %zu", type, &size) != 2 || !size ||
+                size > CLIPBOARD_LIMIT || (strcmp(type, "text") && strcmp(type, "png")))
+                return false;
+            image = !strcmp(type, "png");
+            received = 0;
+            payload = malloc(size);
+            if (!payload)
+                return false;
+        } else if (!strcmp(line, "ack")) {
             if (*pending > 0)
                 --*pending;
         } else if (!strcmp(line, "release")) {
@@ -254,7 +287,6 @@ static bool commands(Source *s, int *pending, bool paused) {
         } else if (!paused) {
             handle_input(s, line);
         }
-        start = i + 1;
     }
     used -= start;
     if (start)

@@ -8,6 +8,7 @@ let items = [], kind = "window", viewOnly = true, selected = null;
 let typedKeys = false, clientLayout = false, previousDisplay = null, chooser = null;
 let supportsAudio = false, supportsMetrics = false, supportsResize = false;
 let supportsClipboard = false;
+let clipboardLimit = 0;
 let previews, observer, toastTimer, loading = 0;
 let pam = false;
 const screenCanvas = $("screen");
@@ -107,6 +108,7 @@ async function refresh(activate = null) {
     supportsMetrics = data.metrics === true;
     supportsResize = data.resize === true;
     supportsClipboard = data.clipboard === true && !!navigator.clipboard?.writeText;
+    clipboardLimit = data.clipboardLimit || 0;
     typedKeys = data.typedKeys === true;
     clientLayout = data.clientLayout === true;
     $("keyboard").options[0].text = clientLayout ? "Client layout" : "Typed keys";
@@ -279,7 +281,7 @@ function setControl(value) {
   send(active ? "control" : "watch");
   $("control").setAttribute("aria-pressed", active);
   $("keyboard").hidden = !active || !typedKeys;
-  $("cursor-controls").hidden = !active;
+  $("input-tools").hidden = $("cursor-info").hidden = !active;
   $("resize").hidden = !active || !supportsResize || selected.kind !== "window";
   if (!active) setResize(false);
   $("mode").textContent = active ? "Control on" : "View only";
@@ -318,7 +320,6 @@ function message(text, retry = "") {
   $("hud").hidden = true;
   $("sound").disabled = true;
   $("detach").disabled = !detached;
-  if (retry) revealBars();
 }
 function cleanup() {
   if (!session) return;
@@ -533,7 +534,6 @@ $("hud-btn").onclick = () => {
 
 const volume = $("volume");
 const volumeControl = $("volume-control");
-let volumeTimer;
 try {
   const saved = localStorage.getItem("xshare-volume");
   if (saved !== null && /^\d{1,3}$/.test(saved) && Number(saved) <= 100) volume.value = saved;
@@ -561,21 +561,6 @@ volume.onpointerup = () => {
   if (controlling()) focusKeyboard();
   else volume.blur();
 };
-
-function revealVolume() {
-  clearTimeout(volumeTimer);
-  volumeControl.classList.add("reveal");
-  volumeTimer = setTimeout(() => volumeControl.classList.remove("reveal"), 2000);
-}
-document.addEventListener("fullscreenchange", () => {
-  if (document.fullscreenElement && session?.sound) revealVolume();
-  else volumeControl.classList.remove("reveal");
-});
-$("viewer").addEventListener("pointermove", event => {
-  if (document.fullscreenElement && session?.sound && !event.buttons &&
-      event.clientY > innerHeight - 80 && Math.abs(event.clientX - innerWidth / 2) < 160)
-    revealVolume();
-});
 
 function soundButton(active, waiting = false) {
   const app = selected?.kind === "window";
@@ -720,14 +705,15 @@ function connect(jpeg = !("VideoDecoder" in window)) {
     if (session !== s) return;
     if (typeof event.data !== "string") {
       const bytes = new Uint8Array(event.data);
+      if (bytes[0] === 6 || bytes[0] === 7)
+        return receiveClipboard(bytes.subarray(1), bytes[0] === 7);
       s.bytes += bytes.byteLength;
       if (bytes[0] === 4) updateCursor(s, event.data);
       else if (bytes[0] === 5) playAudio(s, event.data);
-      else if (bytes[0] === 6) receiveClipboard(bytes.subarray(1));
       else decode(s, bytes);
     }
     else if (event.data.startsWith("skipped ")) s.skipped = Number(event.data.slice(8));
-    else if (event.data === "clipboard-unavailable") notice("Clipboard unavailable. Use plain text up to 64 KiB.");
+    else if (event.data === "clipboard-unavailable") notice("Could not transfer the clipboard. Use text or a PNG up to 32 MiB.");
     else if (event.data === "audio-unavailable") stopSound(s, "Cannot capture playback for this source.");
     else if (event.data.startsWith("audio-") && s.sound) soundButton(true, event.data === "audio-waiting");
     else if (event.data === "paused") {
@@ -737,7 +723,7 @@ function connect(jpeg = !("VideoDecoder" in window)) {
       message("This window is minimized or on another workspace.", viewOnly ? "" : "Show on desktop");
     } else if (event.data === "blocked") {
       setControl(false);
-      revealBars();
+      showControls(true);
       notice("Input paused. Enable Control to bring this window forward.");
     } else if (event.data === "unmapped") {
       notice("The desktop couldn't enter this character.");
@@ -772,6 +758,7 @@ function openSource(item, fromDisplay = null) {
   connect();
 }
 $("back-btn").onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
   cleanup();
   message("");
   selected = null;
@@ -793,36 +780,42 @@ $("retry").onclick = async () => {
 $("quality").onchange = $("rate").onchange = () => connect();
 $("fullscreen").onclick = async () => {
   try {
-    await $("viewer").requestFullscreen();
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await viewer.requestFullscreen();
     if (controlling()) focusKeyboard();
   } catch { notice("Full screen is unavailable."); }
 };
 
 // Keep one decoder, WebSocket and keyboard state. The browser owns the frame
 // of the floating window. Neither the URL nor the new document needs a key.
-let detached = null, barTimer;
+let detached = null;
 const viewer = $("viewer");
-function revealBars() {
-  clearTimeout(barTimer);
-  viewer.classList.add("reveal");
-  barTimer = setTimeout(() => viewer.classList.remove("reveal"), 2300);
+const toolbarTab = $("toolbar-tab");
+function showControls(open) {
+  $("bar").hidden = $("info").hidden = !open;
+  toolbarTab.setAttribute("aria-expanded", open);
+  toolbarTab.title = open ? "Hide controls" : "Show controls";
+  toolbarTab.setAttribute("aria-label", toolbarTab.title);
 }
+toolbarTab.onclick = () => {
+  showControls($("bar").hidden);
+  if ($("bar").hidden && controlling()) focusKeyboard();
+};
 function compactMode() {
-  const compact = !!detached || matchMedia("(display-mode: standalone)").matches;
+  const full = !!document.fullscreenElement;
+  const compact = full || !!detached || matchMedia("(display-mode: standalone)").matches;
   viewer.classList.toggle("compact", compact);
+  toolbarTab.hidden = !compact;
+  showControls(!compact);
   $("fullscreen").hidden = !!detached;
+  $("fullscreen").title = full ? "Exit full screen" : "Full screen";
+  $("fullscreen").setAttribute("aria-label", $("fullscreen").title);
+  $("detach").hidden = full;
   $("detach").title = detached ? "Bring back to Xshare" : "Detach to a separate window";
   $("detach").setAttribute("aria-label", detached ? "Reattach" : "Detach");
   $("detach").querySelector("use").setAttribute("href", detached ? "#back" : "#detach-icon");
-  if (compact) revealBars();
 }
-viewer.addEventListener("pointermove", event => {
-  if (!viewer.classList.contains("compact") || event.buttons) return;
-  if (event.clientY < 12 && Math.abs(event.clientX - viewer.clientWidth / 2) < 100) revealBars();
-});
-viewer.addEventListener("touchstart", event => {
-  if (viewer.classList.contains("compact") && event.touches.length === 2) revealBars();
-});
+document.addEventListener("fullscreenchange", compactMode);
 
 function moveViewer(doc) {
   releaseInputs();
@@ -937,6 +930,7 @@ function showApps() {
 
 $("apps-btn").onclick = async () => {
   if (chooser) return closeChooser();
+  if (!toolbarTab.hidden) showControls(false);
   releaseInputs();
   const state = chooser = {request: new AbortController(), windows: []};
   $("apps-btn").setAttribute("aria-expanded", "true");
@@ -1079,7 +1073,6 @@ clientText.oncompositionend = event => {
 };
 // Chrome supplies the paste payload in the trusted paste event. No polling
 // or background read permission is needed for either direction.
-const clipboardLimit = 64 * 1024;
 let sharingClipboard = false, copyingUntil = 0;
 function setClipboard(on) {
   const available = supportsClipboard && controlling() && clientLayout && $("keyboard").value === "typed";
@@ -1090,28 +1083,42 @@ function setClipboard(on) {
 }
 $("clipboard").onclick = () => {
   setClipboard(!sharingClipboard);
-  if (sharingClipboard) notice("Text clipboard on. Use Ctrl+C, Ctrl+X and Ctrl+V.");
+  if (sharingClipboard) notice("Clipboard on. Use Ctrl+C, Ctrl+X and Ctrl+V.");
   focusKeyboard();
 };
-async function receiveClipboard(bytes) {
+async function receiveClipboard(bytes, image) {
   const doc = clientText.ownerDocument;
   if (!sharingClipboard || !controlling() || performance.now() > copyingUntil ||
       doc.activeElement !== clientText || !doc.hasFocus()) return;
   copyingUntil = 0;
   try {
-    const text = new TextDecoder("utf-8", {fatal:true}).decode(bytes);
-    await doc.defaultView.navigator.clipboard.writeText(text);
-  } catch { notice("Could not copy text. Check clipboard access in your browser."); }
+    const win = doc.defaultView;
+    if (image) {
+      const png = new Blob([bytes], {type:"image/png"});
+      await win.navigator.clipboard.write([new win.ClipboardItem({"image/png":png})]);
+    } else {
+      await win.navigator.clipboard.writeText(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
+    }
+  } catch { notice("Could not copy. Check clipboard access in your browser."); }
 }
 clientText.ondrop = event => event.preventDefault();
 clientText.onpaste = event => {
   event.preventDefault();
   if (!sharingClipboard || !controlling() || !event.isTrusted) return;
-  const text = event.clipboardData.getData("text/plain");
-  if (!text || text.includes("\0") || new TextEncoder().encode(text).length > clipboardLimit)
-    return notice("Paste plain text up to 64 KiB.");
   copyingUntil = 0;
-  send("paste " + text);
+  const png = Array.from(event.clipboardData.files).find(file => file.type === "image/png");
+  const text = png ? "" : event.clipboardData.getData("text/plain");
+  const data = png || new Blob([text]);
+  if (!data.size || text.includes("\0")) return notice("Paste plain text or a PNG image.");
+  if (!clipboardLimit) {
+    if (png || data.size > 65536) return notice("Update the host for images and larger transfers.");
+    return send("paste " + text);
+  }
+  if (data.size > clipboardLimit) return notice("Clipboard limit is 32 MiB per transfer.");
+  // Enqueue the header and all chunks together, before any subsequent keystrokes.
+  send(JSON.stringify(["paste", png ? "png" : "text", data.size]));
+  for (let offset = 0; offset < data.size; offset += 65536)
+    send(data.slice(offset, offset + 65536));
 };
 clientText.oninput = event => {
   if (composing || event.isComposing) return;
@@ -1139,7 +1146,7 @@ clientText.onkeydown = event => {
     const shortcut = key.toLowerCase();
     if (shortcut === "v") return; // Let Chrome deliver the paste event.
     if (!event.repeat && (shortcut === "c" || shortcut === "x")) {
-      copyingUntil = performance.now() + 2500;
+      copyingUntil = performance.now() + 30000;
       send("copy");
     }
   }

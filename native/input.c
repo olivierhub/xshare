@@ -5,6 +5,7 @@
 #include "keyboard.h"
 #include <X11/extensions/XTest.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -96,6 +97,30 @@ static void key_event(Source *s, KeyCode code, bool down, unsigned character) {
     }
 }
 
+void handle_paste(Source *s, bool image, unsigned char *data, size_t size) {
+    if (!focused(s)) {
+        free(data);
+        release_inputs(s->d);
+        record(STATUS, "blocked", 7);
+        return;
+    }
+    if (!clipboard_set(s->d, image, data, size)) {
+        free(data);
+        record(STATUS, "clipboard-unavailable", 21);
+        return;
+    }
+    // Use the ordinary focus-checked shortcut path, including layout mapping.
+    enum { CTRL_LEFT = 37, CTRL_RIGHT = 105, KEY_V = 55 };
+    bool ctrl = keys[CTRL_LEFT] || keys[CTRL_RIGHT];
+    if (!ctrl)
+        key_event(s, CTRL_LEFT, true, 0);
+    key_event(s, KEY_V, true, 'v');
+    key_event(s, KEY_V, false, 0);
+    if (!ctrl)
+        key_event(s, CTRL_LEFT, false, 0);
+    XFlush(s->d);
+}
+
 void handle_input(Source *s, const char *line) {
     int a, b, btn, down;
     unsigned character = 0;
@@ -104,25 +129,6 @@ void handle_input(Source *s, const char *line) {
     } else if (!strcmp(line, "copy")) {
         if (focused(s))
             clipboard_watch(s->d);
-    } else if (!strncmp(line, "paste ", 6)) {
-        if (!focused(s)) {
-            release_inputs(s->d);
-            record(STATUS, "blocked", 7);
-            return;
-        }
-        if (!clipboard_set(s->d, line + 6)) {
-            record(STATUS, "clipboard-unavailable", 21);
-            return;
-        }
-        // Use the ordinary focus-checked shortcut path, including layout mapping.
-        enum { CTRL_LEFT = 37, CTRL_RIGHT = 105, KEY_V = 55 };
-        bool ctrl = keys[CTRL_LEFT] || keys[CTRL_RIGHT];
-        if (!ctrl)
-            key_event(s, CTRL_LEFT, true, 0);
-        key_event(s, KEY_V, true, 'v');
-        key_event(s, KEY_V, false, 0);
-        if (!ctrl)
-            key_event(s, CTRL_LEFT, false, 0);
     } else if (sscanf(line, "resize %d %d", &a, &b) == 2 && s->win != s->root &&
                a >= 64 && a <= 3840 && b >= 64 && b <= 2160) {
         // The WM applies size hints. ConfigureNotify drives capture reinitialization.

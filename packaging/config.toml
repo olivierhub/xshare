@@ -20,7 +20,7 @@ proxy_origins = []
 
 [stream]
 allow_control = true
-clipboard = true        # Allow text clipboard transfers during Control
+clipboard = true        # Allow text and PNG clipboard transfers during Control
 audio = true
 software = false
 # window = "0x123456"   # Optional X11 ID. IDs may be reused after a window closes.
