@@ -108,7 +108,7 @@ async function refresh(activate = null) {
     supportsMetrics = data.metrics === true;
     supportsResize = data.resize === true;
     supportsClipboard = data.clipboard === true && !!navigator.clipboard?.writeText;
-    configureDevices(data.inputs || []);
+    configureDevices(data.inputs || [], data.cameraVP8);
     clipboardLimit = data.clipboardLimit || 0;
     typedKeys = data.typedKeys === true;
     clientLayout = data.clientLayout === true;
@@ -287,6 +287,7 @@ function setControl(value) {
   if (!active) {
     unlockKeys();
     setResize(false);
+    $("camera-settings").hidePopover?.();
     for (const device of sharing.values()) stopDevice(device);
   }
   $("mode").textContent = active ? "Control on" : "View only";
@@ -551,6 +552,15 @@ function stats(s) {
   $("hud-source").textContent = s.codec + " · " + size;
   $("hud-rate").textContent = bandwidth;
   $("hud-fps").textContent = rate + " fps";
+  const camera = sharing.get("camera");
+  if (camera?.reader) {
+    const seconds = (now - camera.last) / 1000;
+    const upload = (camera.bytes * 8 / seconds / 1e6).toFixed(2) + " Mbps";
+    $("hud-camera").querySelector("strong").textContent = upload;
+    $("camera-live").textContent = Math.round(camera.frames / seconds) + " fps · " + upload;
+    camera.bytes = camera.frames = 0;
+    camera.last = now;
+  }
   $("hud-drops").textContent = s.replaced + s.skipped;
   $("hud-breakdown").textContent = (supportsMetrics ? s.skipped + " host" : "Host unavailable") +
     " · " + s.replaced + " browser · this stream";
@@ -686,7 +696,34 @@ function playAudio(s, packet) {
 // request permission. Host replies can only start a previously approved track.
 const sharing = new Map();
 const deviceNames = {microphone:"Xshare Microphone", camera:"Xshare Camera"};
-function configureDevices(allowed) {
+const cameraSize = $("camera-size"), cameraFps = $("camera-fps"), cameraBitrate = $("camera-bitrate");
+function cameraConfig() {
+  const [width, height] = cameraSize.value.split("x").map(Number);
+  const framerate = +cameraFps.value;
+  const automatic = {240:250, 480:800, 720:1800, 1080:3500}[height] * (framerate === 30 ? 1.5 : 1);
+  cameraBitrate.options[0].textContent = "Auto · " + (automatic / 1000) + " Mbps";
+  return {codec:"vp8", width, height, framerate, latencyMode:"realtime",
+    bitrateMode:"constant", bitrate:(+cameraBitrate.value || automatic) * 1000};
+}
+for (const select of [cameraSize, cameraFps, cameraBitrate]) {
+  try {
+    const saved = localStorage.getItem("xshare-" + select.id);
+    if (Array.from(select.options).some(o => o.value === saved)) select.value = saved;
+  } catch { /* Optional preference. */ }
+  select.onchange = () => {
+    try { localStorage.setItem("xshare-" + select.id, select.value); } catch { /* Optional preference. */ }
+    const config = cameraConfig(), device = sharing.get("camera");
+    if (select === cameraBitrate && device?.video) {
+      device.video = config;
+      if (device.encoder) {
+        device.encoder.configure(config);
+        device.nextKey = 0;
+      }
+    }
+  };
+}
+cameraConfig();
+function configureDevices(allowed, vp8) {
   $("devices").hidden = !allowed.length;
   for (const name of Object.keys(deviceNames)) {
     const button = $(name);
@@ -695,6 +732,8 @@ function configureDevices(allowed) {
       (name === "microphone" ? !window.AudioEncoder : !window.OffscreenCanvas);
     updateDevice(name);
   }
+  $("camera-tools").hidden = $("camera").hidden;
+  $("camera-menu").hidden = !vp8 || !window.VideoEncoder || !$("camera-settings").showPopover;
 }
 function updateDevice(name) {
   const device = sharing.get(name), button = $(name);
@@ -703,6 +742,16 @@ function updateDevice(name) {
   button.title = button.disabled ? "Use Chrome over HTTPS or localhost" :
     device?.reader ? "Stop sharing " + name : device ? "Cancel sharing " + name :
     "Share this device’s " + name + " with apps on the host";
+  if (name === "camera") {
+    cameraSize.disabled = cameraFps.disabled = !!device;
+    $("hud-camera").hidden = !device?.reader;
+    $("hud-camera").querySelector("strong").textContent = "—";
+    $("camera-live").classList.toggle("live", !!device?.reader);
+    $("camera-live").textContent = device?.reader ? "Live" : device ? "Starting…" : "Off";
+    $("camera-hint").textContent = device ?
+      "Bitrate updates live. Stop sharing to change resolution or frame rate." :
+      "Auto picks a bitrate for this size and frame rate. Settings are saved on this browser.";
+  }
   updateTabLabel();
 }
 function stopDevice(device, reason = "") {
@@ -722,19 +771,21 @@ for (const name of Object.keys(deviceNames)) {
     focusKeyboard();
     if (sharing.has(name)) return stopDevice(sharing.get(name));
     const device = {name, ws:session.ws};
+    if (name === "camera" && !$("camera-menu").hidden) device.video = cameraConfig();
     sharing.set(name, device);
     updateDevice(name);
     try {
+      const {width, height, framerate} = device.video || {width:640, height:480, framerate:15};
       const stream = await navigator.mediaDevices.getUserMedia(name === "microphone" ?
         {audio:{channelCount:1, sampleRate:48000, echoCancellation:true}} :
-        {video:{width:640, height:480, frameRate:{ideal:15, max:15}}});
+        {video:{width, height, frameRate:{ideal:framerate, max:framerate}}});
       const [track] = stream.getTracks();
       // The permission prompt may outlive the session or a second click.
       if (sharing.get(name) !== device) return track.stop();
       device.track = track;
       track.onended = () => stopDevice(device, deviceNames[name] + " disconnected.");
       updateDevice(name);
-      send(name + "-on");
+      send(device.video ? `camera-on vp8 ${width}x${height} ${framerate}` : name + "-on");
     } catch (error) {
       stopDevice(device, error.name === "NotAllowedError" ?
         "Check your browser’s " + name + " permission." : "Cannot open the local " + name + ".");
@@ -751,37 +802,74 @@ function deviceStatus(text) {
 }
 function devicePacket(device, tag, data) {
   if (sharing.get(device.name) !== device || device.ws.readyState !== WebSocket.OPEN ||
-      device.ws.bufferedAmount > 128 * 1024) return;
+      device.ws.bufferedAmount > 128 * 1024 || data.byteLength > 1024 * 1024) return false;
   const packet = new Uint8Array(1 + data.byteLength);
   packet[0] = tag;
-  if (tag === 8) data.copyTo(packet.subarray(1));
+  if (data.copyTo) data.copyTo(packet.subarray(1));
   else packet.set(new Uint8Array(data), 1);
   device.ws.send(packet);
+  if (tag === 9) {
+    device.bytes += data.byteLength;
+    device.frames++;
+  }
+  return true;
+}
+function startCameraEncoder(device, error) {
+  device.nextKey = 0;
+  device.encoder = new VideoEncoder({error, output:chunk => {
+    if (device.waitForKey && chunk.type !== "key") return;
+    device.waitForKey = !devicePacket(device, 9, chunk);
+    if (device.waitForKey) device.nextKey = 0;
+  }});
+  device.encoder.configure(device.video);
+}
+async function cameraFrame(device, frame) {
+  if (device.ws.bufferedAmount > 128 * 1024 || device.encoder?.encodeQueueSize >= 2) return;
+  const {width, height} = device.video || {width:640, height:480};
+  // Pass matching camera frames straight to WebCodecs. Fit other sensor
+  // sizes into the advertised output without stretching the image.
+  let scaled;
+  if (!device.video || frame.displayWidth !== width || frame.displayHeight !== height) {
+    device.canvas ??= new OffscreenCanvas(width, height);
+    const ctx = device.canvas.getContext("2d", {alpha:false});
+    const scale = Math.min(width / frame.displayWidth, height / frame.displayHeight);
+    const w = frame.displayWidth * scale, h = frame.displayHeight * scale;
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(frame, (width-w)/2, (height-h)/2, w, h);
+    if (!device.video) {
+      const jpeg = await device.canvas.convertToBlob({type:"image/jpeg", quality:.74});
+      if (jpeg.size <= 256 * 1024) devicePacket(device, 9, await jpeg.arrayBuffer());
+      return;
+    }
+    scaled = new VideoFrame(device.canvas, {timestamp:frame.timestamp});
+  }
+  try {
+    const keyFrame = frame.timestamp >= device.nextKey;
+    if (keyFrame) device.nextKey = frame.timestamp + 1000000;
+    device.encoder.encode(scaled || frame, {keyFrame});
+  } finally { scaled?.close(); }
 }
 async function forwardDevice(device, output) {
   const {name, track} = device;
   const failed = () => stopDevice(device, "Cannot forward this " + name + ".");
   try {
     device.reader = new MediaStreamTrackProcessor({track, maxBufferSize:1}).readable.getReader();
-    const canvas = name === "camera" ? new OffscreenCanvas(640, 480) : null;
-    const ctx = canvas?.getContext("2d", {alpha:false});
+    if (device.video) startCameraEncoder(device, failed);
+    device.bytes = device.frames = 0;
+    device.last = performance.now();
     updateDevice(name);
     device.notice = output === "v4l2" ?
       "Sharing camera. Select Xshare V4L2 in Chrome or Xshare Video in OBS." :
       "Sharing with host apps. Select " + deviceNames[name] + " in the app.";
+    if (output === "pending") device.notice =
+      "A host app still has the old camera size open. Close its V4L2 source. Xshare will retry.";
     notice(device.notice);
     while (sharing.get(name) === device) {
       const {done, value:frame} = await device.reader.read();
       if (done) break;
       try {
-        if (canvas) {
-          if (device.ws.bufferedAmount > 128 * 1024) continue;
-          const scale = Math.min(640 / frame.displayWidth, 480 / frame.displayHeight);
-          const w = frame.displayWidth * scale, h = frame.displayHeight * scale;
-          ctx.fillRect(0, 0, 640, 480);
-          ctx.drawImage(frame, (640-w)/2, (480-h)/2, w, h);
-          const jpeg = await canvas.convertToBlob({type:"image/jpeg", quality:.74});
-          if (jpeg.size <= 256 * 1024) devicePacket(device, 9, await jpeg.arrayBuffer());
+        if (name === "camera") {
+          await cameraFrame(device, frame);
         } else {
           if (!device.encoder) {
             device.encoder = new AudioEncoder({output:chunk => devicePacket(device, 8, chunk), error:failed});

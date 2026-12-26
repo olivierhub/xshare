@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <libavcodec/avcodec.h>
 #include <libswscale/swscale.h>
 #include <linux/videodev2.h>
 #include <opus/opus.h>
@@ -15,8 +16,8 @@
 #include <turbojpeg.h>
 #include <unistd.h>
 
-enum { WIDTH = 640, HEIGHT = 480, FPS = 15,
-       RATE = 48000, AUDIO_SAMPLES = RATE / 5, MAX_PACKET = 256 * 1024 };
+enum { MAX_WIDTH = 1920, MAX_HEIGHT = 1080, MAX_PACKET = 1024 * 1024,
+       RATE = 48000, AUDIO_SAMPLES = RATE / 5 };
 
 struct output {
     struct pw_stream *stream;
@@ -31,12 +32,18 @@ static OpusDecoder *opus;
 static int16_t samples[AUDIO_SAMPLES];
 static size_t available;
 static tjhandle jpeg;
-static struct SwsContext *convert;
-static uint8_t bgra[WIDTH * HEIGHT * 4], yuy2[WIDTH * HEIGHT * 2];
+static AVCodecContext *decoder;
+static AVFrame *decoded;
+static struct SwsContext *to_bgra, *to_yuy2;
+static int width = 640, height = 480, fps = 15;
+static uint8_t bgra[MAX_WIDTH * MAX_HEIGHT * 4], yuy2[MAX_WIDTH * MAX_HEIGHT * 2];
+static size_t yuy2_size;
 
 // v4l2loopback can grant exclusive capture to a single reader per card.
 enum { MAX_LOOPBACKS = 2 };
-static int loopbacks[MAX_LOOPBACKS], n_loopbacks;
+static const char *card_names[MAX_LOOPBACKS] = {"Xshare V4L2", "Xshare V4L2 (2)"};
+static int loopbacks[MAX_LOOPBACKS] = {-1, -1}, n_loopbacks;
+static bool retry_format;
 
 static int open_loopback(unsigned number, const char *label) {
     char path[32];
@@ -47,17 +54,28 @@ static int open_loopback(unsigned number, const char *label) {
 
     struct v4l2_capability cap = {0};
     struct v4l2_format fmt = {.type = V4L2_BUF_TYPE_VIDEO_OUTPUT, .fmt.pix = {
-        .width = WIDTH, .height = HEIGHT, .pixelformat = V4L2_PIX_FMT_YUYV,
-        .field = V4L2_FIELD_NONE, .bytesperline = WIDTH * 2, .sizeimage = sizeof(yuy2),
+        .width = width, .height = height, .pixelformat = V4L2_PIX_FMT_YUYV,
+        .field = V4L2_FIELD_NONE, .bytesperline = width * 2, .sizeimage = yuy2_size,
         .colorspace = V4L2_COLORSPACE_SMPTE170M}};
     struct v4l2_streamparm rate = {.type = V4L2_BUF_TYPE_VIDEO_OUTPUT,
-        .parm.output.timeperframe = {1, FPS}};
+        .parm.output.timeperframe = {1, fps}};
     if (ioctl(fd, VIDIOC_QUERYCAP, &cap) < 0 ||
         strcmp((char *)cap.driver, "v4l2 loopback") || strcmp((char *)cap.card, label) ||
         !(cap.device_caps & V4L2_CAP_VIDEO_OUTPUT) ||
-        ioctl(fd, VIDIOC_S_FMT, &fmt) < 0 || fmt.fmt.pix.pixelformat != V4L2_PIX_FMT_YUYV ||
-        fmt.fmt.pix.width != WIDTH || fmt.fmt.pix.height != HEIGHT ||
-        fmt.fmt.pix.bytesperline != WIDTH * 2 || fmt.fmt.pix.sizeimage != sizeof(yuy2) ||
+        ioctl(fd, VIDIOC_TRY_FMT, &fmt) < 0) {
+        close(fd);
+        return -1;
+    }
+    // A previous reader can pin its old format after the producer exits.
+    // Retry once it releases the card. Never send new frames at the old size.
+    if (fmt.fmt.pix.width != (unsigned)width || fmt.fmt.pix.height != (unsigned)height) {
+        retry_format = true;
+        close(fd);
+        return -1;
+    }
+    if (ioctl(fd, VIDIOC_S_FMT, &fmt) < 0 || fmt.fmt.pix.pixelformat != V4L2_PIX_FMT_YUYV ||
+        fmt.fmt.pix.width != (unsigned)width || fmt.fmt.pix.height != (unsigned)height ||
+        fmt.fmt.pix.bytesperline != (unsigned)width * 2 || fmt.fmt.pix.sizeimage != yuy2_size ||
         ioctl(fd, VIDIOC_S_PARM, &rate) < 0) {
         close(fd);
         return -1;
@@ -68,6 +86,7 @@ static int open_loopback(unsigned number, const char *label) {
 // Only open dedicated virtual cards. Device numbers can change at boot.
 #define VIRTUAL_VIDEO "/sys/devices/virtual/video4linux/video"
 static void find_loopbacks(void) {
+    retry_format = false;
     const char *enabled = getenv("XSHARE_V4L2");
     if (enabled && !strcmp(enabled, "0"))
         return;
@@ -85,30 +104,36 @@ static void find_loopbacks(void) {
         if (fgets(label, sizeof(label), file))
             label[strcspn(label, "\n")] = 0;
         fclose(file);
-        if ((strcmp(label, "Xshare V4L2") && strcmp(label, "Xshare V4L2 (2)")) ||
-            sscanf(names.gl_pathv[i], VIRTUAL_VIDEO "%u", &number) != 1)
+        if (sscanf(names.gl_pathv[i], VIRTUAL_VIDEO "%u", &number) != 1)
             continue;
-        int fd = open_loopback(number, label);
-        if (fd >= 0)
-            loopbacks[n_loopbacks++] = fd;
+        for (int j = 0; j < MAX_LOOPBACKS; ++j) {
+            if (loopbacks[j] >= 0 || strcmp(label, card_names[j]))
+                continue;
+            loopbacks[j] = open_loopback(number, label);
+            if (loopbacks[j] >= 0)
+                ++n_loopbacks;
+        }
     }
     globfree(&names);
 }
 
 static void write_loopbacks(void) {
-    for (int i = n_loopbacks - 1; i >= 0; --i) {
-        ssize_t n = write(loopbacks[i], yuy2, sizeof(yuy2));
-        if (n == sizeof(yuy2) || (n < 0 && (errno == EAGAIN || errno == EINTR)))
+    for (int i = 0; i < MAX_LOOPBACKS; ++i) {
+        if (loopbacks[i] < 0)
+            continue;
+        ssize_t n = write(loopbacks[i], yuy2, yuy2_size);
+        if (n == (ssize_t)yuy2_size || (n < 0 && (errno == EAGAIN || errno == EINTR)))
             continue;
         // A failed output must not interrupt any of the other streams.
         close(loopbacks[i]);
-        loopbacks[i] = loopbacks[--n_loopbacks];
+        loopbacks[i] = -1;
+        --n_loopbacks;
     }
 }
 
 static void blank_loopbacks(void) {
     // Limited-range black in YUYV. Also starts capture before announcing readiness.
-    for (size_t i = 0; i < sizeof(yuy2); i += 2) {
+    for (size_t i = 0; i < yuy2_size; i += 2) {
         yuy2[i] = 16;
         yuy2[i + 1] = 128;
     }
@@ -134,7 +159,7 @@ static void state_changed(void *data, enum pw_stream_state old, enum pw_stream_s
     } else if (!ready && primary.state >= PW_STREAM_STATE_PAUSED &&
                (!camera || production.state >= PW_STREAM_STATE_PAUSED)) {
         ready = true;
-        puts(n_loopbacks ? "ready-v4l2" : "ready");
+        puts(retry_format ? "ready-pending" : n_loopbacks ? "ready-v4l2" : "ready");
         fflush(stdout);
     }
 }
@@ -145,11 +170,12 @@ static void format_changed(void *data, uint32_t id, const struct spa_pod *param)
         return;
     struct spa_video_info_raw info = {0};
     if (spa_format_video_raw_parse(param, &info) < 0 ||
+        info.size.width != (unsigned)width || info.size.height != (unsigned)height ||
         (info.format != SPA_VIDEO_FORMAT_YUY2 && info.format != SPA_VIDEO_FORMAT_BGRA)) {
         pw_main_loop_quit(loop);
         return;
     }
-    int stride = WIDTH * (info.format == SPA_VIDEO_FORMAT_BGRA ? 4 : 2);
+    int stride = width * (info.format == SPA_VIDEO_FORMAT_BGRA ? 4 : 2);
     output->stride = stride;
     uint8_t buf[512];
     struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
@@ -157,7 +183,7 @@ static void format_changed(void *data, uint32_t id, const struct spa_pod *param)
         SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
         SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 2, 16),
         SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1),
-        SPA_PARAM_BUFFERS_size, SPA_POD_Int(stride * HEIGHT),
+        SPA_PARAM_BUFFERS_size, SPA_POD_Int(stride * height),
         SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride));
     pw_stream_update_params(output->stream, &buffers, 1);
 }
@@ -169,15 +195,15 @@ static void process(void *data) {
     if (!out)
         return;
     struct spa_data *dst = &out->buffer->datas[0];
-    if (!dst->data || (camera && dst->maxsize < (size_t)stride * HEIGHT)) {
+    if (!dst->data || (camera && dst->maxsize < (size_t)stride * height)) {
         pw_main_loop_quit(loop);
         return;
     }
     dst->chunk->offset = 0;
     if (camera) {
-        memcpy(dst->data, stride == WIDTH * 4 ? bgra : yuy2, stride * HEIGHT);
+        memcpy(dst->data, stride == width * 4 ? bgra : yuy2, stride * height);
         dst->chunk->stride = stride;
-        dst->chunk->size = stride * HEIGHT;
+        dst->chunk->size = stride * height;
         out->size = 1;
     } else {
         size_t count = dst->maxsize / sizeof(int16_t);
@@ -200,10 +226,53 @@ static void process(void *data) {
     pw_stream_queue_buffer(output->stream, out);
 }
 
-static bool packet(const unsigned char *bytes, size_t size) {
+static bool camera_frame(uint8_t *bytes, size_t size, bool rgb, bool yuv) {
+    const uint8_t *planes[4] = {bgra};
+    int strides[4] = {width * 4};
+    if (decoder) {
+        // Decode reference frames even with no readers. A new reader can
+        // then join immediately, between keyframes.
+        AVPacket packet = {.data = bytes, .size = (int)size};
+        memset(bytes + size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+        if (avcodec_send_packet(decoder, &packet) < 0 ||
+            avcodec_receive_frame(decoder, decoded) < 0 ||
+            decoded->format != AV_PIX_FMT_YUV420P || decoded->width != width || decoded->height != height)
+            return false;
+        for (int i = 0; i < 3; ++i) {
+            planes[i] = decoded->data[i];
+            strides[i] = decoded->linesize[i];
+        }
+        if (rgb) {
+            uint8_t *dst[4] = {bgra};
+            int stride[4] = {width * 4};
+            if (sws_scale(to_bgra, planes, strides, 0, height, dst, stride) != height)
+                return false;
+        }
+    } else {
+        int w, h, sub, color;
+        if (tjDecompressHeader3(jpeg, bytes, size, &w, &h, &sub, &color) ||
+            w != width || h != height ||
+            tjDecompress2(jpeg, bytes, size, bgra, width, 0, height, TJPF_BGRA, TJFLAG_FASTDCT))
+            return false;
+    }
+    if (yuv) {
+        uint8_t *dst[4] = {yuy2};
+        int stride[4] = {width * 2};
+        if (sws_scale(to_yuy2, planes, strides, 0, height, dst, stride) != height)
+            return false;
+    }
+    return true;
+}
+
+static bool packet(uint8_t *bytes, size_t size) {
+    static int retry_frames;
+    if (retry_format && ++retry_frames >= fps) {
+        retry_frames = 0;
+        find_loopbacks();
+    }
     bool active = primary.state == PW_STREAM_STATE_STREAMING;
     bool video = production.state == PW_STREAM_STATE_STREAMING;
-    if (!active && !video && !n_loopbacks)
+    if (!active && !video && !n_loopbacks && !decoder)
         return true;
     if (!camera) {
         int16_t pcm[5760]; // Opus packets can contain up to 120 ms.
@@ -217,19 +286,9 @@ static bool packet(const unsigned char *bytes, size_t size) {
         available += n;
         return true;
     }
-    int w, h, sub, color;
-    if (tjDecompressHeader3(jpeg, bytes, size, &w, &h, &sub, &color) ||
-        w != WIDTH || h != HEIGHT ||
-        tjDecompress2(jpeg, bytes, size, bgra, WIDTH, 0, HEIGHT, TJPF_BGRA, TJFLAG_FASTDCT))
+    if (!camera_frame(bytes, size, video || (active && primary.stride == width * 4),
+                      n_loopbacks || (active && primary.stride == width * 2)))
         return false;
-    // All outputs share one JPEG decode and at most one YUY2 conversion.
-    if (n_loopbacks || (active && primary.stride == WIDTH * 2)) {
-        const uint8_t *src[] = {bgra};
-        uint8_t *dst[] = {yuy2};
-        int src_stride[] = {WIDTH * 4}, dst_stride[] = {WIDTH * 2};
-        if (sws_scale(convert, src, src_stride, 0, HEIGHT, dst, dst_stride) != HEIGHT)
-            return false;
-    }
     if (n_loopbacks)
         write_loopbacks();
     if (active)
@@ -239,13 +298,13 @@ static bool packet(const unsigned char *bytes, size_t size) {
     return true;
 }
 
-// Four-byte big-endian size followed by exactly one Opus packet or JPEG.
+// Four-byte big-endian size followed by exactly one Opus packet, VP8 frame or JPEG.
 // Consume one read per event so a busy writer cannot starve the audio clock.
 static void input(void *data, int fd, uint32_t mask) {
     (void)data;
     (void)mask;
     static uint32_t header;
-    static unsigned char payload[MAX_PACKET];
+    static unsigned char payload[MAX_PACKET + AV_INPUT_BUFFER_PADDING_SIZE];
     static size_t size, filled;
     uint8_t *dst = size ? payload : (uint8_t *)&header;
     ssize_t n = read(fd, dst + filled, (size ? size : sizeof(header)) - filled);
@@ -287,10 +346,42 @@ static bool publish(struct output *output, const char *node, const char *name,
         pw_stream_connect(output->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, flags, formats, n_formats) >= 0;
 }
 
+static bool init_camera(bool vp8) {
+    if (vp8) {
+        const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_VP8);
+        if (!codec || !(decoder = avcodec_alloc_context3(codec)) || !(decoded = av_frame_alloc()))
+            return false;
+        decoder->max_pixels = MAX_WIDTH * 1088; // Align 1080p to macroblocks.
+        decoder->thread_count = 1;
+        if (avcodec_open2(decoder, codec, NULL) < 0)
+            return false;
+        to_bgra = sws_getContext(width, height, AV_PIX_FMT_YUV420P, width, height,
+                                AV_PIX_FMT_BGRA, SWS_FAST_BILINEAR, NULL, NULL, NULL);
+        if (!to_bgra)
+            return false;
+    } else if (!(jpeg = tjInitDecompress())) {
+        return false;
+    }
+    yuy2_size = (size_t)width * height * 2;
+    to_yuy2 = sws_getContext(width, height, vp8 ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_BGRA,
+                             width, height, AV_PIX_FMT_YUYV422, SWS_FAST_BILINEAR, NULL, NULL, NULL);
+    return to_yuy2 != NULL;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 2 || (strcmp(argv[1], "microphone") && strcmp(argv[1], "camera")))
+    if (argc < 2 || (strcmp(argv[1], "microphone") && strcmp(argv[1], "camera")))
         return 2;
     camera = !strcmp(argv[1], "camera");
+    // The original two-argument camera command accepts 640x480 JPEG.
+    if (argc != 2) {
+        char extra;
+        if (!camera || argc != 5 || strcmp(argv[2], "vp8") ||
+            sscanf(argv[3], "%4dx%4d%c", &width, &height, &extra) != 2 ||
+            width < 320 || width > MAX_WIDTH || height < 240 || height > MAX_HEIGHT ||
+            (width | height) & 1 || (strcmp(argv[4], "15") && strcmp(argv[4], "30")))
+            return 2;
+        fps = atoi(argv[4]);
+    }
     pw_init(NULL, NULL);
     loop = pw_main_loop_new(NULL);
     if (!loop)
@@ -299,13 +390,10 @@ int main(int argc, char **argv) {
     uint8_t buf[1024];
     struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
     if (camera) {
-        jpeg = tjInitDecompress();
-        convert = sws_getContext(WIDTH, HEIGHT, AV_PIX_FMT_BGRA, WIDTH, HEIGHT,
-                                 AV_PIX_FMT_YUYV422, SWS_FAST_BILINEAR, NULL, NULL, NULL);
-        if (!jpeg || !convert || !pw_loop_add_signal(events, SIGTERM, stop, NULL))
+        if (!init_camera(argc == 5) || !pw_loop_add_signal(events, SIGTERM, stop, NULL))
             return 1;
         struct spa_video_info_raw info = SPA_VIDEO_INFO_RAW_INIT(
-            .format = SPA_VIDEO_FORMAT_YUY2, .size = {WIDTH, HEIGHT}, .framerate = {FPS, 1});
+            .format = SPA_VIDEO_FORMAT_YUY2, .size = {width, height}, .framerate = {fps, 1});
         const struct spa_pod *webcam[2];
         webcam[0] = spa_format_video_raw_build(&b, SPA_PARAM_EnumFormat, &info);
         info.format = SPA_VIDEO_FORMAT_BGRA;
@@ -337,8 +425,9 @@ int main(int argc, char **argv) {
     if (n_loopbacks) {
         // Leave connected readers with black instead of the last camera image.
         blank_loopbacks();
-        while (n_loopbacks)
-            close(loopbacks[--n_loopbacks]);
+        for (int i = 0; i < MAX_LOOPBACKS; ++i)
+            if (loopbacks[i] >= 0)
+                close(loopbacks[i]);
     }
     if (production.stream)
         pw_stream_destroy(production.stream);
@@ -346,7 +435,10 @@ int main(int argc, char **argv) {
     pw_main_loop_destroy(loop);
     if (jpeg)
         tjDestroy(jpeg);
-    sws_freeContext(convert);
+    av_frame_free(&decoded);
+    avcodec_free_context(&decoder);
+    sws_freeContext(to_bgra);
+    sws_freeContext(to_yuy2);
     if (opus)
         opus_decoder_destroy(opus);
     pw_deinit();

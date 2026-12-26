@@ -1,5 +1,5 @@
 PKGS = x11 xi xcomposite xext xdamage xfixes xrandr xres xrender xtst xkbcommon libavcodec libavutil libswscale libturbojpeg
-DEVICE_PKGS = libpipewire-0.3 opus libturbojpeg libswscale
+DEVICE_PKGS = libpipewire-0.3 opus libturbojpeg libswscale libavcodec libavutil
 CAPTURE = $(filter-out native/devices.c,$(wildcard native/*.c))
 CFLAGS ?= -O2 -g
 VERSION := $(shell awk '/^Version:/ {print $$2}' packaging/xshare.spec)

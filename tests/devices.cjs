@@ -56,7 +56,7 @@ async function expectNodes(...names) {
 (async () => {
   assert(process.env.DISPLAY === process.env.XSHARE_TEST && process.env.PIPEWIRE_RUNTIME_DIR);
   const browser = await chromium.launch({executablePath:process.env.CHROME || "/usr/bin/google-chrome",
-    headless:true, chromiumSandbox:true, args:["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"]});
+    headless:true, chromiumSandbox:true, args:["--use-fake-device-for-media-stream=fps=30","--use-fake-ui-for-media-stream"]});
   const page = await browser.newPage({viewport:{width:1250,height:800}});
   page.setDefaultTimeout(7500);
   page.on("pageerror", e => console.error("Page error",e));
@@ -65,11 +65,18 @@ async function expectNodes(...names) {
     await page.locator("#grid .tile").filter({hasText:"Sound fixture"}).click();
     await page.waitForSelector("#screen");
     assert(await page.isHidden("#camera"));
+    assert(await page.isHidden("#camera-menu"));
     await page.click("#control");
     await expectNodes();
     checkCards("output");
     await page.evaluate(() => {
       const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      const configure = VideoEncoder.prototype.configure;
+      window.configs = [];
+      VideoEncoder.prototype.configure = function(config) {
+        configs.push(config);
+        configure.call(this, config);
+      };
       window.tracks = [];
       navigator.mediaDevices.getUserMedia = async constraints => {
         const stream = await gum(constraints);
@@ -81,6 +88,15 @@ async function expectNodes(...names) {
       await target.click("#"+name);
       await target.waitForSelector("#"+name+"[aria-pressed=true]");
     };
+    const settings = async (target, size, fps, bitrate) => {
+      await target.click("#camera-menu");
+      await target.selectOption("#camera-size", size);
+      await target.selectOption("#camera-fps", fps);
+      await target.selectOption("#camera-bitrate", bitrate);
+      await target.keyboard.press("Escape");
+      assert(await target.isHidden("#camera-settings"));
+      assert.equal(await target.getAttribute("#camera", "aria-pressed"), "false");
+    };
     await start("microphone");
     await start("camera");
     await expectNodes("camera", "microphone", "video");
@@ -88,14 +104,15 @@ async function expectNodes(...names) {
     checkCards("capture");
     assert.match(await page.textContent("#notice"), cards.length ? /Xshare V4L2/ : /Xshare Camera/);
     const options = {encoding:"buffer", timeout:8000, maxBuffer:16*1024*1024};
-    async function frames(node, format) {
+    async function frames(node, format, width=640, height=480, fps=15) {
+      const count = width > 640 ? 4 : 12;
       const source = node.startsWith("/dev/") ? ["v4l2src", "device="+node] :
         ["pipewiresrc", "target-object=xshare."+node];
       const {stdout} = await read("gst-launch-1.0", ["-q", ...source,
-        "num-buffers=12", "!", "video/x-raw,format="+format+",width=640,height=480",
-        "!", "fdsink", "fd=1"], options);
-      const size = 640*480*(format === "YUY2" ? 2 : 4);
-      assert.equal(stdout.length, size*12);
+        "num-buffers="+count, "!", `video/x-raw,format=${format},width=${width},height=${height},framerate=${fps}/1`,
+        "!", "fdsink", "fd=1"], {...options, maxBuffer:36*1024*1024});
+      const size = width*height*(format === "YUY2" ? 2 : 4);
+      assert.equal(stdout.length, size*count);
       assert(!stdout.subarray(0,size).equals(stdout.subarray(-size)), node+" did not update");
     }
     const [audio] = await Promise.all([
@@ -114,16 +131,29 @@ async function expectNodes(...names) {
     const [pip] = await Promise.all([page.context().waitForEvent("page"), page.click("#detach")]);
     pip.setDefaultTimeout(7500);
     await pip.click("#toolbar-tab.sharing");
+    await settings(pip, "1280x720", "30", "3000");
     await start("camera", pip);
     await expectNodes("camera", "microphone", "video");
     checkCamera();
-    await Promise.all([frames("video", "BGRA"), ...cards.map(card => frames(card.path, "YUY2"))]);
+    const serial = sources().find(p => p["node.name"] === "xshare.camera")["object.serial"];
+    await pip.click("#camera-menu");
+    assert(await pip.isDisabled("#camera-size") && await pip.isDisabled("#camera-fps"));
+    await pip.selectOption("#camera-bitrate", "500");
+    await pip.waitForFunction(() => /[1-9].*Mbps/.test(document.getElementById("camera-live").textContent));
+    await pip.keyboard.press("Escape");
+    assert.deepEqual(await page.evaluate(() => configs.map(c => [c.width,c.height,c.framerate,c.bitrate])),
+      [[640,480,15,800000],[1280,720,30,3000000],[1280,720,30,500000]]);
+    assert.equal(sources().find(p => p["node.name"] === "xshare.camera")["object.serial"], serial);
+    await Promise.all([frames("video", "BGRA", 1280,720,30), frames("camera", "YUY2", 1280,720,30),
+      ...cards.map(card => frames(card.path, "YUY2", 1280,720,30))]);
     await pip.click("#control");
     assert(!await pip.locator("#toolbar-tab.sharing").count());
     await expectNodes();
     checkCards("output");
     assert(await page.evaluate(() => tracks.length === 3 && tracks.every(t => t.readyState === "ended")));
     await page.click("#return");
+    assert.equal(await page.evaluate(() => localStorage.getItem("xshare-camera-bitrate")), "500");
+    console.log("Detached 720p, live bitrate change and saved preferences OK");
     // Permission may arrive after the user cancels or changes sources.
     await page.evaluate(() => {
       const gum = navigator.mediaDevices.getUserMedia;
@@ -152,8 +182,18 @@ async function expectNodes(...names) {
     await expectNodes();
     await page.click("#control");
     await expectNodes();
+    await settings(page, "1920x1080", "15", "0");
     await start("camera");
     await expectNodes("camera", "video");
+    await Promise.all([frames("video","BGRA",1920,1080), frames("camera","YUY2",1920,1080),
+      ...cards.map(card => frames(card.path,"YUY2",1920,1080))]);
+    console.log("1080p camera outputs OK");
+    await page.click("#camera");
+    await expectNodes();
+    await settings(page, "320x240", "15", "250");
+    await start("camera");
+    await expectNodes("camera", "video");
+    await frames("camera", "YUY2", 320,240);
     await page.click("#back-btn");
     await expectNodes();
     assert(await page.evaluate(() => tracks.every(t => t.readyState === "ended")));
@@ -161,9 +201,17 @@ async function expectNodes(...names) {
     await page.locator("#grid .tile").filter({hasText:"Sound fixture"}).click();
     await page.waitForSelector("#screen");
     await page.click("#control");
+    // A viewer without VideoEncoder still has the original JPEG path.
+    await page.evaluate(() => {
+      window.VideoEncoder = undefined;
+      configureDevices(["camera", "microphone"], true);
+    });
+    assert(await page.isHidden("#camera-menu"));
     await start("camera");
     await start("microphone");
     await expectNodes("camera", "microphone", "video");
+    await frames("camera", "YUY2");
+    console.log("240p VP8 and legacy JPEG camera OK");
     await page.evaluate(() => session.ws.close());
     await expectNodes();
     checkCards("output");

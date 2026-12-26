@@ -7,13 +7,16 @@ import struct
 import audio
 
 HELPER = Path(__file__).resolve().with_name("xshare-devices")
-PACKETS = {8: ("microphone", 4096), 9: ("camera", 256 * 1024)}
-MAX_PACKET = max(limit for _, limit in PACKETS.values()) + 1
+PACKETS = {8: ("microphone", 4096), 9: ("camera", 1024 * 1024)}
+CAMERA_MODES = {f"vp8 {size} {fps}" for size in ("320x240", "640x480", "1280x720", "1920x1080")
+                for fps in (15, 30)}
 
 
 class Device:
-    def __init__(self, ws, name, pool):
+    def __init__(self, ws, name, pool, mode):
         self.ws, self.name, self.pool = ws, name, pool
+        self.mode = mode
+        self.need_keyframe = bool(mode)
         self.pipe = None
         self.task = asyncio.create_task(self.run())
         self.task.add_done_callback(self.finished)
@@ -27,10 +30,10 @@ class Device:
         proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
-                HELPER, self.name, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                HELPER, self.name, *self.mode.split(), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL)
             status = await asyncio.wait_for(proc.stdout.readline(), 4)
-            if status in (b"ready\n", b"ready-v4l2\n"):
+            if status in (b"ready\n", b"ready-v4l2\n", b"ready-pending\n"):
                 self.pipe = proc.stdin
                 await self.ws.send_str(self.name + "-" + status.decode().strip())
                 await proc.wait()
@@ -47,10 +50,15 @@ class Device:
                 pass
 
     def write(self, payload):
-        # Never stall keyboard events or frame acknowledgements behind a slow
-        # consumer. Both Opus and JPEG tolerate dropping a whole packet.
-        if self.pipe and not self.pipe.is_closing() and self.pipe.transport.get_write_buffer_size() < 8192:
-            self.pipe.write(struct.pack("!I", len(payload)) + payload)
+        # Never block keyboard events. After dropping a VP8 reference frame,
+        # skip dependent frames until the next keyframe (low bit clear).
+        if not self.pipe or self.pipe.is_closing() or self.pipe.transport.get_write_buffer_size() >= 8192:
+            self.need_keyframe = bool(self.mode)
+            return
+        if self.need_keyframe and payload[0] & 1:
+            return
+        self.need_keyframe = False
+        self.pipe.write(struct.pack("!I", len(payload)) + payload)
 
 
 class Devices:
@@ -59,14 +67,14 @@ class Devices:
                         if enabled and os.access(HELPER, os.X_OK)}
         self.active = {}
 
-    async def start(self, ws, name):
-        if name not in self.allowed:
+    async def start(self, ws, name, mode=""):
+        if name not in self.allowed or (mode and (name != "camera" or mode not in CAMERA_MODES)):
             await ws.send_str(name + "-unavailable")
         elif name in self.active:
             if self.active[name].ws is not ws:
                 await ws.send_str(name + "-busy")
         else:
-            self.active[name] = Device(ws, name, self.active)
+            self.active[name] = Device(ws, name, self.active, mode)
 
     def packet(self, ws, data):
         if not data or data[0] not in PACKETS:

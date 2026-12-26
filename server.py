@@ -201,6 +201,11 @@ async def receive_controls(ws, proc, view_only, sound, window, clipboard, inputs
             await sound.stop()
         elif msg.data in ("ack", "release"):
             command = msg.data
+        elif msg.data.startswith("camera-on "):
+            if inputs and enabled:
+                await inputs.start(ws, "camera", msg.data.removeprefix("camera-on "))
+            else:
+                await ws.send_str("camera-unavailable")
         elif msg.data in ("microphone-on", "camera-on", "microphone-off", "camera-off"):
             name, action = msg.data.split("-")
             if inputs and action == "off":
@@ -326,6 +331,7 @@ class Gateway:
                                       "typedKeys": True, "clientLayout": True, "resize": not self.view_only,
                                       "audio": self.allow_audio, "clipboard": self.clipboard,
                                       "inputs": sorted(self.inputs.allowed),
+                                      "cameraVP8": "camera" in self.inputs.allowed,
                                       "clipboardLimit": CLIPBOARD_LIMIT if self.clipboard else 0,
                                       "metrics": True, "defaults": self.defaults})
         xid = request.match_info["xid"]
@@ -345,8 +351,9 @@ class Gateway:
 
     async def socket(self, request):
         limit = CLIPBOARD_CHUNK + 7 if self.clipboard else 1024
-        if self.inputs.allowed:
-            limit = devices.MAX_PACKET + 1
+        for name, size in devices.PACKETS.values():
+            if name in self.inputs.allowed:
+                limit = max(limit, size + 2)  # Packet tag and aiohttp's exclusive bound.
         ws = web.WebSocketResponse(heartbeat=15, max_msg_size=limit, compress=False)
         await ws.prepare(request)
         self.sockets[ws] = asyncio.current_task()

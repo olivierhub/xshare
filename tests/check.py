@@ -36,6 +36,30 @@ class InputTest(unittest.TestCase):
 
 
 class ControlsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_camera_modes(self):
+        ws = MagicMock()
+        ws.send_str = AsyncMock()
+        with patch("devices.os.access", return_value=True), patch("devices.Device") as helper:
+            pool = devices.Devices(microphone=True, camera=True)
+            for mode in ("vp8 3840x2160 30", "vp8 640x480 60", "vp8 1280x720 30 extra", "h264 640x480 15"):
+                await pool.start(ws, "camera", mode)
+                ws.send_str.assert_awaited_with("camera-unavailable")
+            await pool.start(ws, "microphone", "vp8 1280x720 30")
+            helper.assert_not_called()
+            await pool.start(ws, "camera", "vp8 1280x720 30")
+            helper.assert_called_once_with(ws, "camera", pool.active, "vp8 1280x720 30")
+
+    async def test_camera_backpressure(self):
+        with patch.object(devices.Device, "run", AsyncMock()):
+            camera = devices.Device(MagicMock(), "camera", {}, "vp8 1280x720 30")
+            camera.pipe = MagicMock()
+            camera.pipe.is_closing.return_value = False
+            camera.pipe.transport.get_write_buffer_size.side_effect = [0, 0, 8192, 0, 0]
+            for payload in (b"\x01", b"\x00", b"\x01", b"\x01", b"\x02"):
+                camera.write(payload)
+            self.assertEqual([call.args[0][-1] for call in camera.pipe.write.call_args_list], [0, 2])
+            await camera.task
+
     async def test_device_ownership(self):
         ws, other = MagicMock(), MagicMock()
         ws.send_str, other.send_str = AsyncMock(), AsyncMock()
@@ -64,7 +88,7 @@ class ControlsTest(unittest.IsolatedAsyncioTestCase):
             ws, proc, inputs = MagicMock(), MagicMock(), MagicMock()
             ws.send_str, proc.stdin.drain = AsyncMock(), AsyncMock()
             inputs.start, inputs.stop = AsyncMock(), AsyncMock()
-            events = ["camera-on", b"\x09data"]
+            events = ["camera-on vp8 1280x720 30", b"\x09data"]
             ws.__aiter__.return_value = [
                 MagicMock(type=WSMsgType.BINARY if isinstance(m, bytes) else WSMsgType.TEXT, data=m)
                 for m in [*events, "control", *events, "watch", *events]]
@@ -73,7 +97,7 @@ class ControlsTest(unittest.IsolatedAsyncioTestCase):
                 inputs.start.assert_not_awaited()
                 inputs.packet.assert_not_called()
             else:
-                inputs.start.assert_awaited_once_with(ws, "camera")
+                inputs.start.assert_awaited_once_with(ws, "camera", "vp8 1280x720 30")
                 inputs.stop.assert_awaited_once_with(ws)
                 inputs.packet.assert_called_once_with(ws, b"\x09data")
 

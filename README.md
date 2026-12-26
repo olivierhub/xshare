@@ -87,7 +87,17 @@ App and desktop sound travel from the host to Chrome. Playback continues on the 
 
 The virtual devices are available to **other apps on the host desktop** while enabled, even when sharing a single window. Xshare uses the browser's selected devices and does not record them to disk. One viewer at a time can supply each device. On the host, use `--no-microphone` or `--no-camera`, or set `microphone = false` or `camera = false` under `[stream]`, to disallow forwarding. View-only servers disable both.
 
-The host needs PipeWire and a session manager such as WirePlumber. The microphone supplies mono audio at 48 kHz and works with PulseAudio clients through `pipewire-pulse`. The camera supplies 640 × 480 video at up to 15 fps. Apps that only scan `/dev/video*` cannot see PipeWire cameras.
+The host needs PipeWire and a session manager such as WirePlumber. The microphone supplies mono audio at 48 kHz and works with PulseAudio clients through `pipewire-pulse`. Apps that only scan `/dev/video*` need the optional V4L2 cameras below.
+
+#### Camera quality
+
+With **Control** on, click the arrow beside the camera in the top toolbar. Opening the menu leaves the camera off. Chrome remembers your selections for this site, including in detached mode.
+
+- **Resolution** offers 320 × 240, 640 × 480 (default), 1280 × 720 and 1920 × 1080. All host outputs use the selected size. If the camera supplies a different size, Xshare fits the picture without stretching it.
+- **Frame rate** requests up to 15 fps (default) or 30 fps. Actual capture depends on the camera and client. Turn off camera sharing before changing resolution or frame rate, then turn it back on.
+- **Target bitrate** changes live. Choose **Auto** for a target based on size and frame rate, or select 0.25–12 Mbps. Try **1280 × 720**, **30 fps** and **Auto** for calls. The actual upload varies with motion and network conditions. The menu shows measured fps and bitrate. **Camera ↑** in the HUD shows camera upload separately from the incoming screen stream.
+
+If a host app holds the previous V4L2 resolution open, release its camera source. Xshare retries while sharing remains on. Reopen the source to use the new resolution. Some apps also save a specific video format in their settings.
 
 #### Google Meet and multiple apps
 
@@ -122,7 +132,7 @@ For sound, add **Audio Input Capture (PulseAudio)** and select **Xshare Micropho
 | --- | --- |
 | **PipeWire Video** (`obs-studio-plugin-pwvideo` on Fedora) | Set **Source** to **Xshare Video** (`xshare.video`) in place of **(No autoconnect)**. This plugin uses the host PipeWire session directly. |
 | **Video Capture Device (V4L2)** | Select **Xshare V4L2 (2)** if Chrome is using the first card. This source uses the Linux video device directly. |
-| **Video Capture Device (PipeWire) (BETA)** | Allow the host's camera permission prompt. Select **Xshare Camera** (`xshare.camera`) and **640×480, 15 FPS, YUYV422** under **Video Format**. |
+| **Video Capture Device (PipeWire) (BETA)** | Allow the host's camera permission prompt. Select **Xshare Camera** (`xshare.camera`) and the **YUYV422** format matching the chosen resolution and frame rate. |
 
 You can start OBS before or after Xshare. Enable camera sharing for the first selection. The PipeWire outputs disappear when you stop sharing or release **Control**. To resume, turn on **Control** and the camera again. OBS can reconnect to the saved name without a manual link. OBS may continue displaying the last frame while disconnected.
 
@@ -224,7 +234,7 @@ The Python gateway uses aiohttp to serve local HTML, CSS and JavaScript. No exte
 - XDamage tracks changes. XFixes filters monitor updates to the selected rectangle. MIT-SHM speeds up local pixel transfers where available. The helper allows up to three unacknowledged frames before waiting for the browser to catch up.
 - FFmpeg scales and encodes H.264 with NVENC when available, then tries libx264. Use `--software` to skip NVENC. Chrome decodes with [WebCodecs](https://developer.mozilla.org/en-US/docs/Web/API/VideoDecoder) using [Annex B frames](https://www.w3.org/TR/webcodecs-avc-codec-registration/). JPEG is the compatibility fallback. The status bar reports the active encoder, dimensions and measured bandwidth.
 - Optional sound uses PulseAudio playback monitors and 20 ms stereo Opus packets at 48 kHz on the authenticated WebSocket. WebCodecs decodes the audio and Web Audio schedules playback with a bounded queue.
-- Client microphone and camera packets travel back over the same authenticated WebSocket as Opus and JPEG. Each device has its own short-lived `xshare-devices` process. All PipeWire and V4L2 outputs share one JPEG decode and at most one YUY2 conversion per frame. Slow consumers drop packets to keep input responsive.
+- Client microphone and camera packets travel back over the same authenticated WebSocket as Opus and VP8. Older viewers can still send 640 × 480 JPEG at 15 fps. Each device has its own short-lived `xshare-devices` process. All PipeWire and V4L2 outputs share one decode and at most one conversion per requested pixel format. After congestion, VP8 resumes on a fresh keyframe.
 - XFixes supplies the host cursor image, transparency, position and hotspot independently of video frames. The host image disappears outside the source and when another window covers the pointer. **Auto** moves the overlay locally without waiting for the host to send coordinates back. Changes to the image still travel over the network.
 - XTest sends mouse and keyboard events. A covered click or loss of keyboard focus can pause control. Enable **Control** again to raise the source.
 - The XTEST virtual keyboard can have a different layout from the physical keyboard. For committed text, Xshare looks up each character on the virtual device, including Shift and AltGr levels. If a symbol is missing, it temporarily assigns an unused keycode on that device. This can be visible on the shared X11 master keyboard. Xshare leaves physical keyboard maps alone and clears its unchanged assignments when control is released, the viewer loses focus or the stream ends. A forced worker kill can prevent cleanup. Support for unusual characters depends on available keycodes and the receiving application. Xshare reports when it cannot map a character.

@@ -110,6 +110,30 @@ summary span {margin-left: 5px}
 #bar :is(.settings-tools, #input-tools) button[aria-pressed=true] {background: #aba0ff20; color: var(--accent); border-color: #aba0ff55}
 #bar #input-tools #devices [aria-busy=true] {color: #f9d689; border-color: #f9d68988}
 #bar #input-tools #devices [aria-pressed=true] {background: #ff666629; color: #ff9898; border-color: #ff808088}
+#camera-tools {display: flex}
+#bar #camera-tools:has(#camera-menu:not([hidden])) #camera {border-radius: 8px 0 0 8px}
+#bar #input-tools #camera-menu {border-radius: 0 8px 8px 0; border-left: none; width: 23px; anchor-name: --camera-menu}
+#camera-menu svg {width: 16px}
+#camera-settings {
+  width: min(300px, 100vw - 16px); max-height: calc(100dvh - 16px); padding: 16px;
+  color: var(--text); background: #17181f; border: 1px solid #393a46; border-radius: 13px;
+  box-shadow: 0 12px 36px #0008; font-size: 13px;
+}
+#camera-settings:not(:popover-open) {display: none}
+@supports (top: anchor(bottom)) {
+  #camera-settings {
+    position-anchor: --camera-menu; inset: auto; margin: 0;
+    top: clamp(8px, anchor(bottom) + 8px, 100dvh - 266px);
+    left: clamp(8px, anchor(right) - 300px, 100vw - 308px);
+  }
+}
+#camera-settings .row {justify-content: space-between; margin-bottom: 14px; font-size: 14px}
+#camera-live {color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums}
+#camera-live.live {color: #ff9898}
+#camera-settings label {display: grid; align-items: center; grid-template-columns: 1fr 156px; margin: 8px 0}
+#camera-settings select {height: 34px}
+#camera-settings select:disabled {color: var(--dim); cursor: default}
+#camera-hint {border-top: 1px solid var(--line); margin-top: 14px; padding-top: 11px; line-height: 1.5}
 #toolbar-tab.sharing::after {content: ""; position: absolute; right: 6px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: #ff7272}
 #cursor-controls {display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 13px}
 #cursor-mode {color: var(--text)}
