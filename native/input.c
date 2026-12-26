@@ -125,7 +125,13 @@ void handle_input(Source *s, const char *line) {
         if ((s->win != s->root &&
              !XTranslateCoordinates(s->d, s->win, s->root, x, y, &x, &y, &child)) ||
             !source_visible_at(s, x, y)) {
-            if (btn) {
+            if (btn && !down && buttons[btn]) {
+                // A popup can disappear on press. Release the held button in
+                // place without moving onto the newly exposed window.
+                XTestFakeButtonEvent(s->d, btn, False, 0);
+                buttons[btn] = false;
+                XFlush(s->d);
+            } else if (btn) {
                 release_inputs(s->d);
                 record(STATUS, "blocked", 7);
             }

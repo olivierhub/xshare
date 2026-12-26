@@ -1,0 +1,19 @@
+[Unit]
+Description=Share existing X11 windows in a browser
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+ConditionEnvironment=DISPLAY
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/xshare service
+RuntimeDirectory=xshare
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,9 +1,46 @@
 PKGS = x11 xi xcomposite xext xdamage xfixes xrandr xres xrender xtst xkbcommon libavcodec libavutil libswscale libturbojpeg
 CFLAGS ?= -O2 -g
-xshare-capture: $(wildcard native/*.c native/*.h)
-	$(CC) -std=c11 -D_POSIX_C_SOURCE=200809L $(CFLAGS) -Wall -Wextra $(shell pkg-config --cflags $(PKGS)) native/*.c -o $@ $(shell pkg-config --libs $(PKGS))
+VERSION := $(shell awk '/^Version:/ {print $$2}' packaging/xshare.spec)
+NAME := xshare-$(VERSION)
+SOURCE := dist/$(NAME).tgz
+LIBEXEC := $(DESTDIR)/usr/libexec/xshare
+DOC := $(DESTDIR)/usr/share/doc/xshare
 
-.PHONY: check
+xshare-capture: $(wildcard native/*.c native/*.h)
+	$(CC) -std=c11 -D_POSIX_C_SOURCE=200809L $(CPPFLAGS) $(CFLAGS) -Wall -Wextra $(shell pkg-config --cflags $(PKGS)) native/*.c -o $@ $(LDFLAGS) $(shell pkg-config --libs $(PKGS))
+
+.PHONY: check install dist rpm deb
 check: xshare-capture
+	python3 tests/settings_test.py
 	xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' sh -c 'XSHARE_TEST="$$DISPLAY" python3 tests/check.py'
 	xvfb-run -a -s '-screen 0 7680x2160x24 -nolisten tcp' sh -c 'XSHARE_TEST="$$DISPLAY" python3 tests/displays.py'
+	python3 tests/service.py
+
+install: xshare-capture
+	install -Dm755 packaging/xshare $(DESTDIR)/usr/bin/xshare
+	install -Dm755 -t $(LIBEXEC) xshare-capture packaging/start-session
+	install -m644 -t $(LIBEXEC) server.py settings.py audio.py
+	install -Dm644 -t $(LIBEXEC)/web web/index.html web/app.js web/mark.svg web/style.css
+	install -Dm644 -t $(DESTDIR)/usr/lib/systemd/user packaging/xshare.service
+	install -Dm644 -t $(DOC) README.md
+	install -Dm644 -t $(DESTDIR)/usr/share/xshare packaging/config.toml packaging/xshare.desktop
+	install -Dm644 -t $(DOC)/docs docs/*.md
+	install -Dm644 -t $(DOC)/packaging packaging/*.caddyfile packaging/*.yml
+
+dist:
+	mkdir -p dist
+	tar --sort=name --owner=0 --group=0 --numeric-owner --transform='s,^,$(NAME)/,' \
+	    -czf $(SOURCE) Makefile README.md xshare audio.py server.py settings.py \
+	    native/*.c native/*.h web/*.html web/*.css web/*.js web/*.svg docs/*.md \
+	    tests/*.py tests/*.sh tests/*.cjs debian/control debian/changelog debian/rules \
+	    packaging/xshare packaging/start-session packaging/xshare.caddyfile packaging/xshare.desktop \
+	    packaging/xshare.service packaging/xshare.spec packaging/config.toml packaging/cloudflared.yml packaging/ci.sh
+
+rpm: dist
+	rpmbuild -ba --define "_topdir $(CURDIR)/dist/rpmbuild" --define "_sourcedir $(CURDIR)/dist" \
+	    --define "_rpmdir $(CURDIR)/dist" --define "_srcrpmdir $(CURDIR)/dist" packaging/xshare.spec
+
+deb: dist
+	set -eu; build=$$(mktemp -d); tar -xzf $(SOURCE) -C "$$build"; \
+	    (cd "$$build/$(NAME)" && dpkg-buildpackage -us -uc -b); \
+	    cp "$$build"/*.deb dist/; rm -rf "$$build"

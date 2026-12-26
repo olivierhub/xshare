@@ -1,0 +1,69 @@
+name: Linux packages
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: fedora
+            image: fedora:44
+          - distro: debian
+            image: debian:trixie-slim
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, SHA-256 support
+        with:
+          persist-credentials: false
+      - name: Check release versions
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(awk '/^Version:/ {print $2}' packaging/xshare.spec)
+          test "$GITHUB_REF_NAME" = "v$version"
+          head -1 debian/changelog | grep -F "xshare ($version-"
+      - name: Build, test and install in a clean container
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src \
+            "${{ matrix.image }}" bash packaging/ci.sh "${{ matrix.distro }}"
+          mkdir artifacts
+          if [[ "${{ matrix.distro }}" == fedora ]]; then
+            cp dist/xshare-*.tgz dist/*.src.rpm dist/x86_64/xshare-[0-9]*.rpm artifacts/
+          else
+            cp dist/xshare_*.deb artifacts/
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xshare-${{ matrix.distro }}
+          path: artifacts/
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: xshare-*
+          merge-multiple: true
+          path: packages
+      - name: Prepare a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd packages
+          sha256sum *.tgz *.deb *.rpm > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --generate-notes *.tgz *.deb *.rpm SHA256SUMS

@@ -62,6 +62,10 @@ async function refresh(activate = null) {
   try {
     const data = await (await api("sources?bounds=1")).json();
     if (seq !== loading) return;
+    if ($("connected").hidden && data.defaults) {
+      $("rate").value = data.defaults.fps;
+      $("quality").value = data.defaults.height;
+    }
     sessionStorage.setItem("xshare", key);
     items = data.items;
     labelDisplays(items);

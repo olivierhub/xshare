@@ -1,0 +1,19 @@
+Source: xshare
+Section: x11
+Priority: optional
+Maintainer: Xshare contributors <packaging@xshare.invalid>
+Homepage: https://github.com/olivierhub/xshare
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Build-Depends: debhelper-compat (= 13), pkgconf, python3 (>= 3.11), python3-aiohttp,
+ python3-yarl, libx11-dev, libxi-dev, libxcomposite-dev, libxext-dev, libxdamage-dev,
+ libxfixes-dev, libxrandr-dev, libxres-dev, libxrender-dev, libxtst-dev,
+ libxkbcommon-dev, libavcodec-dev, libavutil-dev, libswscale-dev, libturbojpeg0-dev
+
+Package: xshare
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, python3 (>= 3.11), python3-aiohttp, python3-yarl, wmctrl
+Recommends: pulseaudio-utils, libopus0
+Description: stream existing X11 windows and monitors to a web browser
+ Single-user X11 gateway with optional remote input and playback audio.
+ The package includes an opt-in systemd user unit.

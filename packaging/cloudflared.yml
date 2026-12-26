@@ -1,0 +1,15 @@
+# Example for a dedicated, locally managed Cloudflare Tunnel.
+# Configure the Access application and Google allowlist BEFORE routing DNS.
+tunnel: 00000000-0000-0000-0000-000000000000
+credentials-file: /etc/cloudflared/xshare.json
+ingress:
+  - hostname: share.example.org
+    service: http://127.0.0.1:8765
+    originRequest:
+      httpHostHeader: share.example.org
+      access:
+        required: true
+        teamName: replace-with-your-team
+        audTag:
+          - replace-with-the-access-application-audience
+  - service: http_status:404

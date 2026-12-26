@@ -1,0 +1,6 @@
+#!/bin/sh
+# For X11 desktops that do not start graphical-session.target (e.g. LXDE).
+set -eu
+[ -n "${DISPLAY:-}" ] && [ "${XDG_SESSION_TYPE:-x11}" = x11 ] || exit 0
+systemctl --user import-environment DISPLAY XAUTHORITY
+exec systemctl --user restart xshare.service

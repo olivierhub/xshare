@@ -2,6 +2,9 @@
 
 Open an existing X11 application window in Chrome. The application keeps running on the host desktop. You can also choose one RandR monitor, including either half of a dual 4K desktop.
 
+For an installed desktop, see [Packages and the user service](#packages-and-the-user-service).
+The [connection guide](docs/remote-access.md) covers private Headscale HTTPS and an optional Google-protected Cloudflare Tunnel.
+
 ## Start
 
 Run this in a terminal in your graphical session as your normal desktop user.
@@ -54,6 +57,39 @@ The overlay updates once a second. Bandwidth is received binary payload for vide
 
 The readout next to the menu describes the image received from X11. Hover over it for the hotspot and visible pixel count. The hotspot is the point that clicks. Selecting another source resets the mode to **Auto**. View-only sessions always show the host position.
 
+## Packages and the user service
+
+The packages include the compiled helper, web client and an opt-in systemd user unit. Installing a package leaves sharing disabled. Use one of the following commands with a package from your distribution.
+
+```sh
+# Fedora 44
+sudo dnf install ./dist/x86_64/xshare-0.1.0-1.fc44.x86_64.rpm
+# Debian 13
+sudo apt install ./dist/xshare_0.1.0-1_amd64.deb
+```
+
+Run the next steps as the desktop user in an X11 terminal. Stop any foreground Xshare process on the same port before starting the service. This invalidates its previous link.
+
+```sh
+mkdir -p ~/.config/xshare
+cp -n /usr/share/xshare/config.toml ~/.config/xshare/config.toml
+xshare check-config
+systemctl --user daemon-reload
+systemctl --user start xshare.service
+xshare link
+```
+
+The service listens on `127.0.0.1:8765` by default. It writes the private link to `$XDG_RUNTIME_DIR/xshare/link` with mode 0600. Use `xshare link` locally or in a private SSH session. Restarting generates a fresh key. Stopping the service or closing the X server removes the link. Locking the desktop does not stop sharing.
+
+To start automatically, choose **one** option for the desktop session.
+
+- If `systemctl --user is-active graphical-session.target` reports active, run `systemctl --user enable xshare.service`.
+- On LXDE or another X11 desktop without that target, run `mkdir -p ~/.config/autostart` and `cp -n /usr/share/xshare/xshare.desktop ~/.config/autostart/`. At login the launcher imports the desktop's X11 environment and restarts the user unit. No system account or lingering user manager is needed.
+
+Edit `~/.config/xshare/config.toml` (or `$XDG_CONFIG_HOME/xshare/config.toml`). Set `allow_control = false` for server-enforced view-only access or `audio = false` to prevent sound capture. The resolution and frame rate are starting choices for the viewer. Validate changes with `xshare check-config`, then use `systemctl --user restart xshare.service` and `xshare link`. The [sample](packaging/config.toml) lists all options. An absent service config uses loopback defaults. An invalid file stops startup. A foreground `xshare` retains its temporary defaults unless given `--config PATH`. Explicit command-line switches take precedence.
+
+For diagnostics, check `systemctl --user status xshare.service` and `journalctl --user -u xshare.service`. To stop and disable the service use `systemctl --user disable --now xshare.service` and remove the Xshare entry from desktop autostart if you copied it. Stop sharing before removing the package.
+
 ## Connect from another computer
 
 ### Browser only over HTTPS
@@ -104,6 +140,14 @@ The Python gateway uses aiohttp to serve local HTML, CSS and JavaScript. No exte
 This prototype targets Linux X11, an EWMH window manager and a current desktop Chrome browser. Steam games, external file choosers and overlays can belong to a different X11 client. Select them separately when listed or share the corresponding monitor. Minimized windows pause. Some applications stop rendering in the background. Exclusive fullscreen games, captured relative mouse input, browser-reserved shortcuts and gamepads may not work. There is no clipboard forwarding. The WebSocket transport can build latency on lossy links.
 
 ## Dependencies and checks
+
+### Building packages
+
+`make dist` produces a source tarball in `dist/`. Use `make rpm` on Fedora or `make deb` on Debian. See [the container build script](packaging/ci.sh) for distribution dependencies and installation checks. The Fedora RPM links against the system FFmpeg libraries. If those lack both H.264 encoders the viewer falls back to JPEG.
+
+The [GitHub Actions workflow](.github/workflows/packages.yml) builds and tests both x86-64 packages on pull requests, pushes to main and manual runs. A matching version tag such as `v0.1.0` prepares a draft release with the source archive, source and binary RPMs, DEB and checksums. Keep the spec and Debian changelog versions aligned before tagging. These packages are unsigned.
+
+### Running from source
 
 The host needs Python 3.11+ with aiohttp, wmctrl, make, a C11 compiler and pkg-config. The native dependencies are listed under `PKGS` in the Makefile. On the development machine they come from Fedora's X11 development packages (including `libXi-devel`, `libXres-devel` and `libXrender-devel`), FFmpeg development libraries, libjpeg-turbo and libxkbcommon-devel. To check a new machine, run `make` and `python3 -c 'import aiohttp'`. Confirm that `./xshare list` shows sources before connecting. For missing sources, check `DISPLAY`, `XAUTHORITY` and the window manager from the desktop session.
 

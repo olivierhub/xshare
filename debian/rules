@@ -1,0 +1,17 @@
+#!/usr/bin/make -f
+%:
+	dh $@
+
+override_dh_auto_test:
+	python3 tests/settings_test.py
+	python3 server.py check-config --config packaging/config.toml
+
+override_dh_installsystemduser:
+	dh_installsystemduser --no-enable
+
+override_dh_compress:
+	dh_compress -Xconfig.toml -X.desktop -X.md -X.caddyfile -X.yml
+
+override_dh_fixperms:
+	dh_fixperms
+	chmod 0644 debian/xshare/usr/libexec/xshare/*.py debian/xshare/usr/libexec/xshare/web/*

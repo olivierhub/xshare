@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Xshare
+Comment=Start the Xshare user service in this X11 session
+Exec=/usr/libexec/xshare/start-session
+Terminal=false

@@ -1,0 +1,20 @@
+# Standalone example. For a managed server, merge only the site block
+# and review the existing global listener and redirect settings.
+# Replace the example hostname, mesh IP and certificate paths first.
+{
+	admin off
+	auto_https off
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://desktop.mesh.example:8765 {
+	bind 100.64.0.10
+	tls /etc/letsencrypt/live/desktop.mesh.example/fullchain.pem /etc/letsencrypt/live/desktop.mesh.example/privkey.pem
+	@outside not remote_ip 100.64.0.0/10
+	respond @outside 403
+	reverse_proxy 127.0.0.1:8765 {
+		header_up -Cookie
+	}
+}

@@ -106,6 +106,41 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await ws.receive_bytes(timeout=2))[0], 131)
         await ws.close()
 
+    async def test_release_over_cover(self):
+        # If the window under a held button disappears, releasing the button
+        # should be safe. A new press at the covered point must still be denied.
+        async with TestClient(TestServer(server.Gateway(TOKEN, self.window).app())) as client:
+            origin = str(client.make_url("/")).rstrip("/")
+            async with client.ws_connect("/stream", origin=origin) as ws:
+                await ws.send_json(dict(id=self.window, token=TOKEN, fps=30, height=720, jpeg=True))
+                await ws.receive_bytes(timeout=3)
+                await ws.send_str("ack")
+                await ws.send_str("control")
+                await asyncio.sleep(.2)
+                await ws.send_json(["ptr", 4000, 4000, 1, True])
+                # The fixture paints the canvas green on mouse-down.
+                for _ in range(10):
+                    frame = await ws.receive_bytes(timeout=3)
+                    await ws.send_str("ack")
+                    if Image.open(io.BytesIO(frame[1:])).getpixel((20, 20))[1] > 160:
+                        break
+                else:
+                    self.fail("No mouse-down received")
+                self.fixture.stdin.write(b"cover\n")
+                await asyncio.sleep(.2)
+                async def next_status():
+                    while True:
+                        msg = await ws.receive()
+                        if msg.type != WSMsgType.BINARY:
+                            return msg.data
+                        await ws.send_str("ack")
+
+                await ws.send_json(["ptr", 4000, 4000, 1, False])
+                with self.assertRaises(asyncio.TimeoutError):
+                    await asyncio.wait_for(next_status(), .3)
+                await ws.send_json(["ptr", 4000, 4000, 1, True])
+                self.assertEqual(await asyncio.wait_for(next_status(), 2), "blocked")
+
     async def test_covered_window(self):
         async with self.client.get("/api/preview/" + self.window, headers=AUTH) as response:
             self.assertEqual(response.status, 200)

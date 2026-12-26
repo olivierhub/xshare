@@ -1,0 +1,23 @@
+# ~/.config/xshare/config.toml
+# The user service reads this file. For a foreground test use xshare --config PATH.
+[server]
+bind = "127.0.0.1"
+port = 8765
+
+# For a local reverse proxy, list the exact browser origins without a trailing slash.
+# The first origin is used in the private link. SSH loopback access still works.
+proxy_origins = []
+# proxy_origins = ["https://desktop.mesh.example:8765", "https://share.example.org"]
+
+# For direct TLS instead, set bind to the private interface address, leave
+# proxy_origins empty and specify both absolute PEM paths.
+# cert = "/path/to/fullchain.pem"
+# key = "/path/to/privkey.pem"
+
+[stream]
+allow_control = true
+audio = true
+software = false
+# window = "0x123456"   # Optional X11 ID. IDs may be reused after a window closes.
+fps = 30                # Initial choice, one of 15, 30, 60
+height = 1080           # Initial choice, one of 720, 1080, 1440, 2160

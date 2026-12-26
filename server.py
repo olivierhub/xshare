@@ -1,17 +1,19 @@
 """Small single-user web gateway. All X11 work stays in short-lived worker processes."""
-import argparse
 import asyncio
-import ipaddress
 import json
+import os
 from pathlib import Path
 import secrets
+import signal
 import socket
 import ssl
 import sys
+import tempfile
 import unicodedata
 
 from aiohttp import web, WSMsgType
 import audio
+from settings import FPS, HEIGHTS, parse_args
 
 BASE = Path(__file__).resolve().parent
 HELPER = BASE / "xshare-capture"
@@ -176,17 +178,38 @@ async def stream(ws, xid, fps, height, codec, view_only, cursor, metrics, allow_
 
 
 class Gateway:
-    def __init__(self, token, pinned=None, view_only=False, software=False, allow_audio=True):
+    def __init__(self, token, pinned=None, view_only=False, software=False, allow_audio=True,
+                 *, proxy_origins=(), fps=30, height=1080):
         self.token = token
         self.pinned = pinned
         self.view_only = view_only
         self.software = software
         self.allow_audio = allow_audio and audio.available()
+        self.proxy_origins = proxy_origins
+        self.defaults = {"fps": fps, "height": height}
         self.thumbnails = asyncio.Semaphore(2)
         self.sockets = set()
 
     def authorized(self, value):
         return isinstance(value, str) and secrets.compare_digest(value.encode(), self.token.encode())
+
+    @web.middleware
+    async def check_origin(self, request, handler):
+        # A local TLS proxy must preserve Host. Never infer trust from forwarded headers.
+        host = request.host
+        origin = f"{request.scheme}://{host}"
+        if not request.secure and f"https://{host}" in self.proxy_origins:
+            if request.remote not in ("127.0.0.1", "::1"):
+                raise web.HTTPForbidden()
+            origin = f"https://{host}"
+        elif not request.secure:
+            local = request.transport.get_extra_info("sockname")[0]
+            if host.partition(":")[0] not in (local, "localhost"):
+                raise web.HTTPForbidden()
+        origins = request.headers.getall("Origin", [])
+        if (origins or request.path == "/stream") and origins != [origin]:
+            raise web.HTTPForbidden()
+        return await handler(request)
 
     async def api(self, request):
         if not self.authorized(request.headers.get("Authorization", "").removeprefix("Bearer ")):
@@ -196,7 +219,7 @@ class Gateway:
             return web.json_response({"items": list(items.values()), "host": socket.gethostname(),
                                       "viewOnly": self.view_only, "pinned": bool(self.pinned),
                                       "typedKeys": True, "clientLayout": True,
-                                      "audio": self.allow_audio, "metrics": True})
+                                      "audio": self.allow_audio, "metrics": True, "defaults": self.defaults})
         xid = request.match_info["xid"]
         async with self.thumbnails:
             item = (await sources(self.pinned)).get(xid)
@@ -213,8 +236,6 @@ class Gateway:
             return web.Response(body=data[5:], content_type="image/jpeg")
 
     async def socket(self, request):
-        if request.headers.get("Origin") != f"{request.scheme}://{request.host}":
-            raise web.HTTPForbidden()
         ws = web.WebSocketResponse(heartbeat=15, max_msg_size=1024, compress=False)
         await ws.prepare(request)
         self.sockets.add(ws)
@@ -227,8 +248,8 @@ class Gateway:
             if not isinstance(xid, str) or xid not in await sources(self.pinned):
                 return await self.reject(ws)
             fps, height = hello.get("fps"), hello.get("height")
-            if (type(fps) is not int or fps not in (15, 30, 60) or
-                    type(height) is not int or height not in (720, 1080, 1440, 2160)):
+            if (type(fps) is not int or fps not in FPS or
+                    type(height) is not int or height not in HEIGHTS):
                 return await self.reject(ws)
             codec = "x264" if self.software else "auto"
             if hello.get("jpeg") is True:
@@ -250,7 +271,7 @@ class Gateway:
             await ws.close(code=1001, message=b"Server stopped")
 
     def app(self):
-        app = web.Application(middlewares=[headers])
+        app = web.Application(middlewares=[headers, self.check_origin])
         app.on_shutdown.append(self.shutdown)
         app.router.add_get("/", asset)
         app.router.add_get(r"/{name:app\.js|style\.css|mark\.svg}", asset)
@@ -261,44 +282,95 @@ class Gateway:
         return app
 
 
+def service_link():
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        sys.exit("XDG_RUNTIME_DIR is missing. Run inside your user session.")
+    return Path(runtime) / "xshare/link"
+
+
+def notify_ready():
+    address = os.environ.get("NOTIFY_SOCKET")
+    if address:
+        if address.startswith("@"):
+            address = "\0" + address[1:]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.sendto(b"READY=1", address)
+
+
+async def serve(args, tls):
+    token = secrets.token_urlsafe(24)
+    gateway = Gateway(token, args.window, args.view_only, args.software, not args.no_audio,
+                      proxy_origins=args.proxy_origins, fps=args.fps, height=args.height)
+    host = socket.gethostname() if args.bind.is_unspecified else args.bind
+    base = f"{'https' if tls else 'http'}://{host}:{args.port}"
+    url = f"{args.proxy_origins[0] if args.proxy_origins else base}/#{token}"
+    runner = web.AppRunner(gateway.app(), access_log=None, shutdown_timeout=3)
+    await runner.setup()
+    watch = link = None
+    stopped = asyncio.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(sig, stopped.set)
+    try:
+        await web.TCPSite(runner, str(args.bind), args.port, ssl_context=tls).start()
+        if args.action == "service":
+            # Keep one connection to this X server. LXDE can log out while systemd
+            # and SSH sessions survive, and the next desktop can reuse DISPLAY.
+            watch = await asyncio.create_subprocess_exec(HELPER, "watch", stdout=PIPE)
+            if await watch.stdout.readline() != b"ready\n":
+                raise web.HTTPServiceUnavailable()
+            path = service_link()
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as temp:
+                temp.write(url + "\n")
+            os.replace(temp.name, path)
+            link = path
+            notify_ready()
+            print(f"Listening on {base}. Run xshare link to get the private URL.", flush=True)
+            async with asyncio.TaskGroup() as group:
+                end = group.create_task(stopped.wait())
+                logout = group.create_task(watch.wait())
+                _, pending = await asyncio.wait([end, logout], return_when=asyncio.FIRST_COMPLETED)
+                for task in pending:
+                    task.cancel()
+        else:
+            print(f"Open this private link in Chrome\n\n  {url}\n\n"
+                  "Keep the link private. Ctrl+C stops sharing and invalidates the key.", flush=True)
+            await stopped.wait()
+    finally:
+        if link:
+            link.unlink(missing_ok=True)
+        if watch and watch.returncode is None:
+            watch.terminate()
+            await watch.wait()
+        await runner.cleanup()
+
+
 def main():
-    parser = argparse.ArgumentParser(prog="./xshare", description="Share existing X11 windows in a browser")
-    parser.add_argument("action", choices=["serve", "list"], nargs="?", default="serve")
-    parser.add_argument("--window", type=lambda x: hex(int(x, 0)), help="Limit the picker to an X window ID")
-    parser.add_argument("--view-only", action="store_true", help="Disable all remote input and window activation")
-    parser.add_argument("--software", action="store_true", help="Skip hardware encoding")
-    parser.add_argument("--no-audio", action="store_true", help="Disable host playback streaming")
-    parser.add_argument("--bind", type=ipaddress.IPv4Address, default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--cert", help="TLS certificate chain (PEM)")
-    parser.add_argument("--key", help="TLS private key (PEM)")
-    args = parser.parse_args()
-    if not 1 <= args.port <= 65535:
-        parser.error("Choose a port from 1 to 65535.")
-    if bool(args.cert) != bool(args.key) or (not args.cert and not args.bind.is_loopback):
-        parser.error("Use --cert and --key together. TLS is required outside loopback.")
+    args = parse_args()
+    if args.action == "link":
+        try:
+            print(service_link().read_text().strip())
+        except FileNotFoundError:
+            sys.exit("No service link. Check systemctl --user status xshare.service.")
+        return
     tls = None
     if args.cert:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(args.cert, args.key)
+    if args.action == "check-config":
+        print("Configuration OK")
+        return
     items = asyncio.run(sources(args.window))
     if args.window and not items:
-        parser.error("Window not found. Run ./xshare list for available windows.")
+        sys.exit("Window not found. Run xshare list for available windows.")
     if args.action == "list":
         for item in items.values():
             state = "visible" if item["visible"] else "hidden"
             print(f"{item['id']:<12} {item['width']:>4}×{item['height']:<4}  {state:<7} "
                   f"{item['app']}  {item['name']}".replace("\x1b", ""))
         return
-    token = secrets.token_urlsafe(24)
-    gateway = Gateway(token, args.window, args.view_only, args.software, not args.no_audio)
-    host = socket.gethostname() if args.bind.is_unspecified else args.bind
-    url = f"{'https' if tls else 'http'}://{host}:{args.port}/#{token}"
-    def ready(_):
-        print(f"Open this private link in Chrome\n\n  {url}\n\n"
-              "Keep the link private. Ctrl+C stops sharing and invalidates the key.", flush=True)
-    web.run_app(gateway.app(), host=str(args.bind), port=args.port, ssl_context=tls,
-                print=ready, access_log=None, shutdown_timeout=3)
+    asyncio.run(serve(args, tls))
 
 
 if __name__ == "__main__":

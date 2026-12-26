@@ -440,6 +440,16 @@ int main(int argc, char **argv) {
     }
     XSetErrorHandler(on_error);
     root = DefaultRootWindow(d);
+    if (argc == 2 && !strcmp(argv[1], "watch")) {
+        // Keep this session's X connection open until the server goes away.
+        // No event selection or capture. poll still reports POLLHUP/POLLERR.
+        struct pollfd fd = {.fd = ConnectionNumber(d)};
+        signal(SIGTERM, SIG_DFL);
+        puts("ready");
+        fflush(stdout);
+        while (poll(&fd, 1, -1) < 0 && errno == EINTR) {}
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "pid")) {
         printf("%ld\n", window_pid(d, strtoul(argv[2], NULL, 0)));
         XCloseDisplay(d);
