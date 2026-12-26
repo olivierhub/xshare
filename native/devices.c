@@ -1,4 +1,4 @@
-// One short-lived PipeWire source for one explicitly shared browser device.
+// One short-lived helper for one explicitly shared browser device.
 // All callbacks run on this process's main loop. No files or host inputs.
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -14,28 +14,34 @@
 enum { WIDTH = 640, HEIGHT = 480,
        RATE = 48000, AUDIO_SAMPLES = RATE / 5, MAX_PACKET = 256 * 1024 };
 
+struct output {
+    struct pw_stream *stream;
+    enum pw_stream_state state;
+    int stride;
+};
+
 static struct pw_main_loop *loop;
-static struct pw_stream *stream;
-static bool camera, ready, streaming;
+static struct output primary, production;
+static bool camera, ready;
 static OpusDecoder *opus;
 static int16_t samples[AUDIO_SAMPLES];
 static size_t available;
 static tjhandle jpeg;
 static struct SwsContext *convert;
 static uint8_t bgra[WIDTH * HEIGHT * 4], yuy2[WIDTH * HEIGHT * 2];
-static int stride;
 
 static void state_changed(void *data, enum pw_stream_state old, enum pw_stream_state state,
                           const char *error) {
-    (void)data;
+    struct output *output = data;
     (void)old;
     (void)error;
-    streaming = state == PW_STREAM_STATE_STREAMING;
-    if (!streaming)
+    output->state = state;
+    if (!camera && state != PW_STREAM_STATE_STREAMING)
         available = 0;
     if (state == PW_STREAM_STATE_ERROR || state == PW_STREAM_STATE_UNCONNECTED) {
         pw_main_loop_quit(loop);
-    } else if (!ready && state >= PW_STREAM_STATE_PAUSED) {
+    } else if (!ready && primary.state >= PW_STREAM_STATE_PAUSED &&
+               (!camera || production.state >= PW_STREAM_STATE_PAUSED)) {
         ready = true;
         puts("ready");
         fflush(stdout);
@@ -43,7 +49,7 @@ static void state_changed(void *data, enum pw_stream_state old, enum pw_stream_s
 }
 
 static void format_changed(void *data, uint32_t id, const struct spa_pod *param) {
-    (void)data;
+    struct output *output = data;
     if (!camera || id != SPA_PARAM_Format || !param)
         return;
     struct spa_video_info_raw info = {0};
@@ -52,7 +58,8 @@ static void format_changed(void *data, uint32_t id, const struct spa_pod *param)
         pw_main_loop_quit(loop);
         return;
     }
-    stride = WIDTH * (info.format == SPA_VIDEO_FORMAT_BGRA ? 4 : 2);
+    int stride = WIDTH * (info.format == SPA_VIDEO_FORMAT_BGRA ? 4 : 2);
+    output->stride = stride;
     uint8_t buf[512];
     struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
     const struct spa_pod *buffers = spa_pod_builder_add_object(&b,
@@ -61,12 +68,13 @@ static void format_changed(void *data, uint32_t id, const struct spa_pod *param)
         SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1),
         SPA_PARAM_BUFFERS_size, SPA_POD_Int(stride * HEIGHT),
         SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride));
-    pw_stream_update_params(stream, &buffers, 1);
+    pw_stream_update_params(output->stream, &buffers, 1);
 }
 
 static void process(void *data) {
-    (void)data;
-    struct pw_buffer *out = pw_stream_dequeue_buffer(stream);
+    struct output *output = data;
+    int stride = output->stride;
+    struct pw_buffer *out = pw_stream_dequeue_buffer(output->stream);
     if (!out)
         return;
     struct spa_data *dst = &out->buffer->datas[0];
@@ -98,11 +106,13 @@ static void process(void *data) {
         dst->chunk->size = count * sizeof(int16_t);
         out->size = count;
     }
-    pw_stream_queue_buffer(stream, out);
+    pw_stream_queue_buffer(output->stream, out);
 }
 
 static bool packet(const unsigned char *bytes, size_t size) {
-    if (!streaming)
+    bool active = primary.state == PW_STREAM_STATE_STREAMING;
+    bool video = production.state == PW_STREAM_STATE_STREAMING;
+    if (!active && !video)
         return true;
     if (!camera) {
         int16_t pcm[5760]; // Opus packets can contain up to 120 ms.
@@ -121,14 +131,18 @@ static bool packet(const unsigned char *bytes, size_t size) {
         w != WIDTH || h != HEIGHT ||
         tjDecompress2(jpeg, bytes, size, bgra, WIDTH, 0, HEIGHT, TJPF_BGRA, TJFLAG_FASTDCT))
         return false;
-    if (stride == WIDTH * 2) {
+    // Both streams use this JPEG decode. Only the webcam needs YUY2.
+    if (active && primary.stride == WIDTH * 2) {
         const uint8_t *src[] = {bgra};
         uint8_t *dst[] = {yuy2};
-        int src_stride[] = {WIDTH * 4}, dst_stride[] = {stride};
+        int src_stride[] = {WIDTH * 4}, dst_stride[] = {primary.stride};
         if (sws_scale(convert, src, src_stride, 0, HEIGHT, dst, dst_stride) != HEIGHT)
             return false;
     }
-    pw_stream_trigger_process(stream);
+    if (active)
+        pw_stream_trigger_process(primary.stream);
+    if (video)
+        pw_stream_trigger_process(production.stream);
     return true;
 }
 
@@ -161,6 +175,25 @@ static void input(void *data, int fd, uint32_t mask) {
     }
 }
 
+static bool publish(struct output *output, const char *node, const char *name,
+                    const char *class, const char *role,
+                    const struct spa_pod **formats, unsigned n_formats) {
+    static const struct pw_stream_events callbacks = {
+        PW_VERSION_STREAM_EVENTS, .state_changed = state_changed,
+        .param_changed = format_changed, .process = process};
+    struct pw_properties *props = pw_properties_new(
+        PW_KEY_MEDIA_TYPE, camera ? "Video" : "Audio", PW_KEY_MEDIA_CLASS, class,
+        PW_KEY_MEDIA_ROLE, role, PW_KEY_NODE_NAME, node, PW_KEY_NODE_DESCRIPTION, name,
+        PW_KEY_NODE_VIRTUAL, "true", PW_KEY_PRIORITY_SESSION, "1", NULL);
+    // Leave connection policy to receivers that explicitly target this output.
+    enum pw_stream_flags flags = PW_STREAM_FLAG_MAP_BUFFERS;
+    if (camera)
+        flags |= PW_STREAM_FLAG_DRIVER;
+    output->stream = pw_stream_new_simple(pw_main_loop_get_loop(loop), name, props, &callbacks, output);
+    return output->stream &&
+        pw_stream_connect(output->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, flags, formats, n_formats) >= 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2 || (strcmp(argv[1], "microphone") && strcmp(argv[1], "camera")))
         return 2;
@@ -170,50 +203,43 @@ int main(int argc, char **argv) {
     if (!loop)
         return 1;
     struct pw_loop *events = pw_main_loop_get_loop(loop);
-    const char *name = camera ? "Xshare Camera" : "Xshare Microphone";
-    const struct pw_stream_events callbacks = {
-        PW_VERSION_STREAM_EVENTS, .state_changed = state_changed,
-        .param_changed = format_changed, .process = process};
-    stream = pw_stream_new_simple(events, name, pw_properties_new(
-        PW_KEY_MEDIA_TYPE, camera ? "Video" : "Audio",
-        PW_KEY_MEDIA_CLASS, camera ? "Video/Source" : "Audio/Source",
-        PW_KEY_MEDIA_ROLE, camera ? "Camera" : "Communication",
-        PW_KEY_NODE_NAME, camera ? "xshare.camera" : "xshare.microphone",
-        PW_KEY_NODE_DESCRIPTION, name, PW_KEY_NODE_VIRTUAL, "true",
-        PW_KEY_PRIORITY_SESSION, "1", NULL), &callbacks, NULL);
-    if (!stream)
-        return 1;
     uint8_t buf[1024];
     struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
-    const struct spa_pod *formats[2];
-    unsigned n_formats = 0;
-    enum pw_stream_flags flags = PW_STREAM_FLAG_MAP_BUFFERS;
     if (camera) {
         jpeg = tjInitDecompress();
         convert = sws_getContext(WIDTH, HEIGHT, AV_PIX_FMT_BGRA, WIDTH, HEIGHT,
                                  AV_PIX_FMT_YUYV422, SWS_FAST_BILINEAR, NULL, NULL, NULL);
         if (!jpeg || !convert)
             return 1;
-        flags |= PW_STREAM_FLAG_DRIVER;
-        // Chrome requests YUY2. OBS's PipeWire Video plugin needs RGB.
-        const enum spa_video_format video[] = {SPA_VIDEO_FORMAT_YUY2, SPA_VIDEO_FORMAT_BGRA};
-        for (size_t i = 0; i < 2; i++)
-            formats[n_formats++] = spa_format_video_raw_build(&b, SPA_PARAM_EnumFormat,
-                &SPA_VIDEO_INFO_RAW_INIT(.format = video[i], .size = {WIDTH, HEIGHT}, .framerate = {15, 1}));
+        struct spa_video_info_raw info = SPA_VIDEO_INFO_RAW_INIT(
+            .format = SPA_VIDEO_FORMAT_YUY2, .size = {WIDTH, HEIGHT}, .framerate = {15, 1});
+        const struct spa_pod *webcam[2];
+        webcam[0] = spa_format_video_raw_build(&b, SPA_PARAM_EnumFormat, &info);
+        info.format = SPA_VIDEO_FORMAT_BGRA;
+        webcam[1] = spa_format_video_raw_build(&b, SPA_PARAM_EnumFormat, &info);
+        // obs-pwvideo enumerates production streams, excluding webcams.
+        if (!publish(&primary, "xshare.camera", "Xshare Camera", "Video/Source", "Camera", webcam, 2) ||
+            !publish(&production, "xshare.video", "Xshare Video", "Stream/Output/Video",
+                     "Production", &webcam[1], 1))
+            return 1;
     } else {
         opus = opus_decoder_create(RATE, 1, NULL);
         if (!opus)
             return 1;
-        formats[n_formats++] = spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &SPA_AUDIO_INFO_RAW_INIT(
+        const struct spa_pod *audio = spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &SPA_AUDIO_INFO_RAW_INIT(
             .format = SPA_AUDIO_FORMAT_S16, .rate = RATE, .channels = 1,
             .position = {SPA_AUDIO_CHANNEL_MONO}));
+        if (!publish(&primary, "xshare.microphone", "Xshare Microphone", "Audio/Source",
+                     "Communication", &audio, 1))
+            return 1;
     }
     if (fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) < 0 ||
-        !pw_loop_add_io(events, STDIN_FILENO, SPA_IO_IN | SPA_IO_HUP | SPA_IO_ERR, false, input, NULL) ||
-        pw_stream_connect(stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, flags, formats, n_formats) < 0)
+        !pw_loop_add_io(events, STDIN_FILENO, SPA_IO_IN | SPA_IO_HUP | SPA_IO_ERR, false, input, NULL))
         return 1;
     pw_main_loop_run(loop);
-    pw_stream_destroy(stream);
+    if (production.stream)
+        pw_stream_destroy(production.stream);
+    pw_stream_destroy(primary.stream);
     pw_main_loop_destroy(loop);
     if (jpeg)
         tjDestroy(jpeg);

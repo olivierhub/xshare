@@ -82,7 +82,7 @@ App and desktop sound travel from the host to Chrome. Playback continues on the 
 
 1. Open Xshare in Chrome over trusted HTTPS or localhost. Open the host app and turn on **Control**.
 2. Click the microphone or camera icon in the top toolbar and allow access on the client. Each device starts off and can be shared independently. The active button turns red. A red dot on the small toolbar tab reminds you when a device is enabled.
-3. In the host app, open the call settings and select **Xshare Microphone** and **Xshare Camera**. If the device list is stale, reopen the settings. Use **App sound** separately to hear the call.
+3. In the host app, open the call settings and select **Xshare Microphone** and **Xshare Camera**. In OBS's **PipeWire Video** plugin, choose **Xshare Video** instead. If the device list is stale, reopen the settings. Use **App sound** separately to hear the call.
 4. Click either icon again to stop that device. Releasing Control, changing sources, minimizing the host window or disconnecting stops both. Detaching and reattaching keeps them running.
 
 The virtual devices are available to **other apps on the host desktop** while enabled, even when sharing a single window. Xshare uses the browser's selected devices and does not record them to disk. One viewer at a time can supply each device. On the host, use `--no-microphone` or `--no-camera`, or set `microphone = false` or `camera = false` under `[stream]`, to disallow forwarding. View-only servers disable both.
@@ -90,8 +90,19 @@ The virtual devices are available to **other apps on the host desktop** while en
 The host needs PipeWire and a session manager such as WirePlumber. The microphone supplies mono audio at 48 kHz and works with PulseAudio clients through `pipewire-pulse`. The camera supplies 640 × 480 video at up to 15 fps. Apps that only scan `/dev/video*` cannot see PipeWire cameras.
 
 - **Google Meet in Chrome** — Choose the Xshare devices in Meet's **Settings → Audio** and **Settings → Video**. If the camera is missing, fully quit Chrome on the **Linux host**, launch it with `google-chrome --enable-features=WebRtcPipeWireCamera` and grant desktop camera access. The client Chromebook needs no launch flags.
-- **OBS Studio** — Add **Audio Input Capture (PulseAudio)** and select **Xshare Microphone**. With the OBS PipeWire Video plugin installed (`obs-studio-plugin-pwvideo` on Fedora), add **PipeWire Video** and choose **xshare.camera** as the source. Enable sharing before opening the source lists.
-- **OBS Video Capture Device (PipeWire) (BETA)** — This alternative uses the desktop camera portal. Allow camera access on the host, select **Xshare Camera** and choose **640×480, 15 FPS, YUYV422** under **Video Format**. If the device list stays empty, check `systemctl --user status xdg-desktop-portal.service`. On LXDE the portal may require an active `graphical-session.target`. Restart OBS after fixing a failed portal connection. The **PipeWire Video** plugin can work without that portal.
+
+#### OBS Studio
+
+For sound, add **Audio Input Capture (PulseAudio)** and select **Xshare Microphone**. Choose one of these sources for video.
+
+| OBS source | Selection |
+| --- | --- |
+| **PipeWire Video** (`obs-studio-plugin-pwvideo` on Fedora) | Set **Source** to **Xshare Video** (`xshare.video`) in place of **(No autoconnect)**. This plugin uses the host PipeWire session directly. |
+| **Video Capture Device (PipeWire) (BETA)** | Allow the host's camera permission prompt. Select **Xshare Camera** (`xshare.camera`) and **640×480, 15 FPS, YUYV422** under **Video Format**. |
+
+You can start OBS before or after Xshare. Enable camera sharing for the first selection. Both outputs disappear when you stop sharing or release **Control**. To resume, turn on **Control** and the camera again. OBS can reconnect to the saved name without a manual link. OBS may continue displaying the last frame while disconnected.
+
+If the beta list stays empty, check the OBS log for `[camera-portal]` messages. A portal can report that a camera exists even if OBS was denied access. Check desktop camera permissions and restart OBS after changing them. For a portal startup failure, check `systemctl --user status xdg-desktop-portal.service`. On LXDE the portal may require an active `graphical-session.target`.
 
 ### Reading the HUD
 
@@ -187,7 +198,7 @@ The Python gateway uses aiohttp to serve local HTML, CSS and JavaScript. No exte
 - XDamage tracks changes. XFixes filters monitor updates to the selected rectangle. MIT-SHM speeds up local pixel transfers where available. The helper allows up to three unacknowledged frames before waiting for the browser to catch up.
 - FFmpeg scales and encodes H.264 with NVENC when available, then tries libx264. Use `--software` to skip NVENC. Chrome decodes with [WebCodecs](https://developer.mozilla.org/en-US/docs/Web/API/VideoDecoder) using [Annex B frames](https://www.w3.org/TR/webcodecs-avc-codec-registration/). JPEG is the compatibility fallback. The status bar reports the active encoder, dimensions and measured bandwidth.
 - Optional sound uses PulseAudio playback monitors and 20 ms stereo Opus packets at 48 kHz on the authenticated WebSocket. WebCodecs decodes the audio and Web Audio schedules playback with a bounded queue.
-- Client microphone and camera packets travel back over the same authenticated WebSocket as Opus and JPEG. Each device has its own short-lived `xshare-devices` process and PipeWire source. Slow consumers drop packets to keep input responsive.
+- Client microphone and camera packets travel back over the same authenticated WebSocket as Opus and JPEG. Each device has its own short-lived `xshare-devices` process. The camera decodes each JPEG once for both the webcam and OBS production stream. It skips decoding when neither has a consumer. Slow consumers drop packets to keep input responsive.
 - XFixes supplies the host cursor image, transparency, position and hotspot independently of video frames. The host image disappears outside the source and when another window covers the pointer. **Auto** moves the overlay locally without waiting for the host to send coordinates back. Changes to the image still travel over the network.
 - XTest sends mouse and keyboard events. A covered click or loss of keyboard focus can pause control. Enable **Control** again to raise the source.
 - The XTEST virtual keyboard can have a different layout from the physical keyboard. For committed text, Xshare looks up each character on the virtual device, including Shift and AltGr levels. If a symbol is missing, it temporarily assigns an unused keycode on that device. This can be visible on the shared X11 master keyboard. Xshare leaves physical keyboard maps alone and clears its unchanged assignments when control is released, the viewer loses focus or the stream ends. A forced worker kill can prevent cleanup. Support for unusual characters depends on available keycodes and the receiving application. Xshare reports when it cannot map a character.
