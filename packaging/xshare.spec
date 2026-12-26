@@ -11,6 +11,7 @@ BuildRequires:  pkgconfig(x11) pkgconfig(xi) pkgconfig(xcomposite) pkgconfig(xex
 BuildRequires:  pkgconfig(xdamage) pkgconfig(xfixes) pkgconfig(xrandr) pkgconfig(xres)
 BuildRequires:  pkgconfig(xrender) pkgconfig(xtst) pkgconfig(xkbcommon)
 BuildRequires:  pkgconfig(libavcodec) pkgconfig(libavutil) pkgconfig(libswscale) pkgconfig(libturbojpeg)
+BuildRequires:  pkgconfig(libpipewire-0.3) pkgconfig(opus)
 BuildRequires:  python3 >= 3.11
 BuildRequires:  python3-aiohttp python3-yarl
 Requires:       python3 >= 3.11
@@ -25,7 +26,7 @@ input and playback audio. Includes an opt-in systemd user unit.
 %autosetup
 
 %build
-%make_build xshare-capture xshare-pam
+%make_build xshare-capture xshare-devices xshare-pam
 
 %install
 %make_install PAM_PROFILE=fedora

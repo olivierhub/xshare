@@ -153,6 +153,14 @@
           </label>
           <button id="resize" aria-pressed="false" title="Resize the host window to match the viewer’s display pixels" hidden>Auto-resize<span></span></button>
           <button id="clipboard" aria-pressed="false" title="Transfer text or PNG images with Ctrl+C, Ctrl+X and Ctrl+V" hidden>Clipboard</button>
+          <div class="row" id="devices" hidden>
+            <button id="microphone" class="icon" aria-label="Share microphone" aria-pressed="false" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></svg>
+            </button>
+            <button id="camera" class="icon" aria-label="Share camera" aria-pressed="false" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="13" height="14" rx="3"/><path d="m15 10 7-4v12l-7-4"/></svg>
+            </button>
+          </div>
         </div>
         <div class="row window-tools">
           <button id="control" aria-label="Control" aria-pressed="false" title="Bring the window forward and use the desktop keyboard and mouse"><svg><use href="#pointer"/></svg><span>Control</span></button>

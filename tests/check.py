@@ -13,6 +13,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server
+import devices
 
 TOKEN = "only-used-on-the-test-display"
 AUTH = {"Authorization": "Bearer " + TOKEN}
@@ -35,6 +36,47 @@ class InputTest(unittest.TestCase):
 
 
 class ControlsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_device_ownership(self):
+        ws, other = MagicMock(), MagicMock()
+        ws.send_str, other.send_str = AsyncMock(), AsyncMock()
+        with patch("devices.os.access", return_value=True), patch("devices.Device") as helper:
+            pool = devices.Devices(microphone=True, camera=False)
+            await pool.start(ws, "camera")
+            ws.send_str.assert_awaited_with("camera-unavailable")
+            helper.assert_not_called()
+            await pool.start(ws, "microphone")
+            mic = helper.return_value
+            mic.ws = ws
+            await pool.start(other, "microphone")
+            other.send_str.assert_awaited_with("microphone-busy")
+            await pool.stop(other)
+            mic.task.cancel.assert_not_called()
+            pool.packet(other, b"\x08other")
+            pool.packet(ws, b"\x09camera")
+            pool.packet(ws, b"\x08" + bytes(4097))
+            pool.packet(ws, b"\x08")
+            mic.write.assert_not_called()
+            pool.packet(ws, b"\x08audio")
+            mic.write.assert_called_once_with(b"audio")
+
+    async def test_device_control_required(self):
+        for view_only in (True, False):
+            ws, proc, inputs = MagicMock(), MagicMock(), MagicMock()
+            ws.send_str, proc.stdin.drain = AsyncMock(), AsyncMock()
+            inputs.start, inputs.stop = AsyncMock(), AsyncMock()
+            events = ["camera-on", b"\x09data"]
+            ws.__aiter__.return_value = [
+                MagicMock(type=WSMsgType.BINARY if isinstance(m, bytes) else WSMsgType.TEXT, data=m)
+                for m in [*events, "control", *events, "watch", *events]]
+            await server.receive_controls(ws, proc, view_only, None, True, False, inputs)
+            if view_only:
+                inputs.start.assert_not_awaited()
+                inputs.packet.assert_not_called()
+            else:
+                inputs.start.assert_awaited_once_with(ws, "camera")
+                inputs.stop.assert_awaited_once_with(ws)
+                inputs.packet.assert_called_once_with(ws, b"\x09data")
+
     async def test_video_recovery(self):
         ws, proc = MagicMock(), MagicMock()
         proc.stdin.drain = AsyncMock()
@@ -143,6 +185,7 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(data["viewOnly"])
             self.assertFalse(data["resize"])
             self.assertFalse(data["clipboard"])
+            self.assertEqual(data["inputs"], [])
             self.assertTrue(data["clientLayout"])
             self.assertFalse(data["audio"])
             self.assertEqual(response.headers["Cache-Control"], "no-store")

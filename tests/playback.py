@@ -37,7 +37,7 @@ def fixture():
     root.tk.createfilehandler(sys.stdin, tk.READABLE, command)
     root.mainloop()
 
-def test():
+def test(devices=False):
     with tempfile.TemporaryDirectory() as runtime:
         os.environ.update(XDG_RUNTIME_DIR=runtime, PIPEWIRE_RUNTIME_DIR=runtime,
                           XDG_CONFIG_HOME=runtime, XDG_STATE_HOME=runtime,
@@ -64,11 +64,13 @@ def test():
             os.environ["PULSE_SINK"] = "xshare_sink"
             selected = start(sys.executable, __file__, "fixture", stdin=sp.PIPE)
             try:
-                processes.append(signal(1000))  # a sibling, outside the selected app
+                if not devices:
+                    processes.append(signal(1000))  # a sibling, outside the selected app
                 time.sleep(.6)
                 gateway = start("./xshare", "--port", "18768", "--software", stdout=sp.PIPE)
                 url = next(line.decode().strip() for line in gateway.stdout if b"http:" in line)
-                browser = start("node", "tests/audio.cjs", env={**os.environ, "XSHARE_URL":url},
+                script = "tests/devices.cjs" if devices else "tests/audio.cjs"
+                browser = start("node", script, env={**os.environ, "XSHARE_URL":url},
                                 stdout=sp.PIPE)
                 for command in browser.stdout:
                     if command.strip() in (b"play", b"stop"):
@@ -89,7 +91,7 @@ def test():
 if __name__ == "__main__":
     assert os.environ["DISPLAY"] == os.environ["XSHARE_TEST"]
     assert not os.environ["DISPLAY"].startswith(":0")
-    if len(sys.argv) > 1:
+    if sys.argv[1:] == ["fixture"]:
         fixture()
     else:
-        test()
+        test(sys.argv[1:] == ["devices"])

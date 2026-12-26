@@ -34,6 +34,8 @@ allow_control = false
 window = "0X1234"
 audio = false
 clipboard = false
+microphone = false
+camera = false
 fps = 15
 height = 720
 """)
@@ -48,6 +50,10 @@ height = 720
         self.assertEqual(args.port, 9876)
         self.assertTrue(args.view_only and args.no_audio and args.software)
         self.assertTrue(args.no_clipboard)
+        self.assertTrue(args.no_microphone and args.no_camera)
+        self.assertFalse(parse_args([]).no_microphone or parse_args([]).no_camera)
+        self.assertTrue(parse_args(["--no-microphone"]).no_microphone)
+        self.assertTrue(parse_args(["--no-camera"]).no_camera)
         self.assertTrue(parse_args(["--no-clipboard"]).no_clipboard)
         self.assertFalse(parse_args([]).no_clipboard)
 

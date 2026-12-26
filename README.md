@@ -27,6 +27,7 @@ Open the private link printed in the terminal. The launcher builds the native he
 - With **Control** on, use the **Cursor** menu in the top toolbar to change how the pointer appears. The setting applies immediately.
 - Use **HUD** to overlay live stream statistics, including in full screen. Click it again to hide the overlay.
 - Click **App sound** to hear the selected application, or **Desktop sound** while sharing a monitor. Sound starts off. Click the button again to stop listening.
+- For calls, turn on **Control**, then click the [microphone or camera](#client-microphone-and-camera) in the top toolbar. Choose **Xshare Microphone** or **Xshare Camera** in the host app.
 - Choose a maximum resolution and frame rate. The default is 1080p at up to 30 fps. Changing either restarts capture in view-only mode. The stream preserves aspect ratio, so portrait and ultrawide sources may use fewer pixels. Static sources can show 0 fps while connected.
 - Use **Sources** to switch, or **Esc** to leave full screen. Disconnect in the picker to forget the key in this browser tab.
 
@@ -62,12 +63,26 @@ Separate windows without this relationship remain independent sources. For examp
 
 ### Sound
 
-Sound travels from the host to Chrome. Playback continues on the host. Xshare does not use a microphone or change audio routing. Changing sources, restarting capture or minimizing a shared window stops the audio session.
+App and desktop sound travel from the host to Chrome. Playback continues on the host. Listening does not turn on the microphone. Changing sources, restarting capture or minimizing a shared window stops the audio session.
 
 - When sound is on, use the **volume slider** in the top toolbar. In full screen, click the top tab to reveal it. Chrome remembers the level for this site. The slider changes only this browser's playback. At **0%** audio continues streaming silently. Click the sound button to stop receiving audio.
 - **App sound** uses the X11 client's local process ID and monitors up to eight playback streams from that process or its children. The client mixes them. Several browser tabs or windows can share the same audio process, so this is application-level isolation. A separate process outside that tree may be missed. **Waiting for audio** means no matching output is available yet. Xshare never substitutes desktop audio for missing app audio.
 - **Desktop sound** plays the host's default output mix, including apps on other monitors.
 - Use `./xshare --no-audio` to prevent clients from requesting sound. Otherwise even a view-only client can enable it. For a link limited to a particular window, consider whether audio from other windows of that app should be shared.
+
+### Client microphone and camera
+
+1. Open Xshare in Chrome over trusted HTTPS or localhost. Open the host app and turn on **Control**.
+2. Click the microphone or camera icon in the top toolbar and allow access on the client. Each device starts off and can be shared independently. The active button turns red. A red dot on the small toolbar tab reminds you when a device is enabled.
+3. In the host app, open the call settings and select **Xshare Microphone** and **Xshare Camera**. If the device list is stale, reopen the settings. Use **App sound** separately to hear the call.
+4. Click either icon again to stop that device. Releasing Control, changing sources, minimizing the host window or disconnecting stops both. Detaching and reattaching keeps them running.
+
+The virtual devices are available to **other apps on the host desktop** while enabled, even when sharing a single window. Xshare uses the browser's selected devices and does not record them to disk. One viewer at a time can supply each device. On the host, use `--no-microphone` or `--no-camera`, or set `microphone = false` or `camera = false` under `[stream]`, to disallow forwarding. View-only servers disable both.
+
+The host needs PipeWire and a session manager such as WirePlumber. The microphone supplies mono audio at 48 kHz and works with PulseAudio clients through `pipewire-pulse`. The camera supplies 640 × 480 video at up to 15 fps. Apps that only scan `/dev/video*` cannot see PipeWire cameras.
+
+- **Google Meet in Chrome** — Choose the Xshare devices in Meet's **Settings → Audio** and **Settings → Video**. If the camera is missing, fully quit Chrome on the **Linux host**, launch it with `google-chrome --enable-features=WebRtcPipeWireCamera` and grant desktop camera access. The client Chromebook needs no launch flags.
+- **OBS Studio** — Add **Audio Input Capture (PulseAudio)** and select **Xshare Microphone**. With the OBS PipeWire Video plugin installed (`obs-studio-plugin-pwvideo` on Fedora), add **PipeWire Video** and choose **xshare.camera** as the source. Enable sharing before opening the source lists.
 
 ### Reading the HUD
 
@@ -163,6 +178,7 @@ The Python gateway uses aiohttp to serve local HTML, CSS and JavaScript. No exte
 - XDamage tracks changes. XFixes filters monitor updates to the selected rectangle. MIT-SHM speeds up local pixel transfers where available. The helper allows up to three unacknowledged frames before waiting for the browser to catch up.
 - FFmpeg scales and encodes H.264 with NVENC when available, then tries libx264. Use `--software` to skip NVENC. Chrome decodes with [WebCodecs](https://developer.mozilla.org/en-US/docs/Web/API/VideoDecoder) using [Annex B frames](https://www.w3.org/TR/webcodecs-avc-codec-registration/). JPEG is the compatibility fallback. The status bar reports the active encoder, dimensions and measured bandwidth.
 - Optional sound uses PulseAudio playback monitors and 20 ms stereo Opus packets at 48 kHz on the authenticated WebSocket. WebCodecs decodes the audio and Web Audio schedules playback with a bounded queue.
+- Client microphone and camera packets travel back over the same authenticated WebSocket as Opus and JPEG. Each device has its own short-lived `xshare-devices` process and PipeWire source. Slow consumers drop packets to keep input responsive.
 - XFixes supplies the host cursor image, transparency, position and hotspot independently of video frames. The host image disappears outside the source and when another window covers the pointer. **Auto** moves the overlay locally without waiting for the host to send coordinates back. Changes to the image still travel over the network.
 - XTest sends mouse and keyboard events. A covered click or loss of keyboard focus can pause control. Enable **Control** again to raise the source.
 - The XTEST virtual keyboard can have a different layout from the physical keyboard. For committed text, Xshare looks up each character on the virtual device, including Shift and AltGr levels. If a symbol is missing, it temporarily assigns an unused keycode on that device. This can be visible on the shared X11 master keyboard. Xshare leaves physical keyboard maps alone and clears its unchanged assignments when control is released, the viewer loses focus or the stream ends. A forced worker kill can prevent cleanup. Support for unusual characters depends on available keycodes and the receiving application. Xshare reports when it cannot map a character.
@@ -185,11 +201,14 @@ The host needs Python 3.10+ with aiohttp, wmctrl, make, a C11 compiler and pkg-c
 
 Audio requires `pactl` with JSON support, `parec` with stream monitoring, `libopus.so.0`, a PulseAudio server or PipeWire's PulseAudio compatibility service, and Chrome with WebCodecs. Per-app matching uses XRes 1.2 and Linux procfs. The optional audio test runs its own PipeWire server and null sink. It also needs WirePlumber, `pipewire-pulse`, `dbus-run-session` and `paplay`.
 
+The launcher builds the client device helper when the PipeWire and Opus development packages are installed (`pipewire-devel opus-devel` on Fedora, `libpipewire-0.3-dev libopus-dev` on Debian and Ubuntu). The packaged builds include the helper. The device test uses Chrome's simulated inputs, an isolated PipeWire server, `pw-dump`, `parec` and GStreamer's `gst-launch-1.0` with the PipeWire plugin.
+
 ```sh
 make check
 tests/browser.sh
 tests/browser.sh --software
 tests/audio.sh
+tests/audio.sh devices
 ```
 
 The checks run on isolated Xvfb displays. The first command needs Xvfb, xauth, Openbox, xrandr, OpenSSL, Python Tk and Pillow. It tests authorization, view-only restrictions, capture under occlusion, HTTPS and two 4K monitors. The browser test additionally needs Node.js, xterm, setxkbmap, xinput, xkbcomp, the Playwright module (`npm install --no-save playwright`) and Chrome (override the path with `CHROME`). It covers an actual browser window, focus, clicks, typing, live video, resizing, restore, source switching and closure. A second Xvfb runs a French Linux Chrome client for the dead key and AltGr tests. Windows-style AltGr events are simulated.

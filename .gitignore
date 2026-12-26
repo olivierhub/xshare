@@ -1,4 +1,5 @@
 /xshare-capture
+/xshare-devices
 /xshare-pam
 __pycache__/
 *.pem

@@ -31,4 +31,5 @@ for asset in index.html manifest.webmanifest sw.js icon-192.png icon-512.png; do
   test -s "/usr/libexec/xshare/web/$asset"
 done
 test -x /usr/libexec/xshare/xshare-pam
+test -x /usr/libexec/xshare/xshare-devices
 test -f /etc/pam.d/xshare

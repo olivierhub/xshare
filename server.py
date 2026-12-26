@@ -16,6 +16,7 @@ import unicodedata
 from aiohttp import web, WSMsgType
 import audio
 import auth
+import devices
 from settings import FPS, HEIGHTS, parse_args
 
 BASE = Path(__file__).resolve().parent
@@ -127,7 +128,7 @@ def input_command(message, *, window=False):
     return None
 
 
-async def send_video(ws, proc, sound):
+async def send_video(ws, proc, sound, inputs):
     while True:
         length = int.from_bytes(await proc.stdout.readexactly(4), "big")
         if not 1 < length <= 32 * 1024 * 1024 + 1:
@@ -136,6 +137,8 @@ async def send_video(ws, proc, sound):
         if packet[0] == 0:
             if packet[1:] == b"paused":
                 await sound.stop()
+            if packet[1:] in (b"paused", b"blocked"):
+                await inputs.stop(ws)
             await ws.send_str(packet[1:].decode("ascii"))
         else:
             await ws.send_bytes(packet)
@@ -165,7 +168,7 @@ async def paste(ws, proc, kind, data):
         await proc.stdin.drain()
 
 
-async def receive_controls(ws, proc, view_only, sound, window, clipboard):
+async def receive_controls(ws, proc, view_only, sound, window, clipboard, inputs=None):
     enabled = False
     upload = None
     # Each stream can retry H.264 once and then switch to JPEG. Recovery
@@ -176,6 +179,8 @@ async def receive_controls(ws, proc, view_only, sound, window, clipboard):
         # Any other command (including loss of control) cancels the partial paste.
         if msg.type == WSMsgType.BINARY:
             if upload is None:
+                if inputs and enabled:
+                    inputs.packet(ws, msg.data)
                 continue
             if not 0 < len(msg.data) <= CLIPBOARD_CHUNK or len(upload) + len(msg.data) > size:
                 upload = None
@@ -187,7 +192,7 @@ async def receive_controls(ws, proc, view_only, sound, window, clipboard):
                 upload = None
             continue
         upload = None
-        if msg.type != WSMsgType.TEXT:
+        if msg.type != WSMsgType.TEXT or len(msg.data.encode()) > (CLIPBOARD_CHUNK + 6 if clipboard else 1024):
             break
         command = None
         if msg.data == "audio-on":
@@ -196,6 +201,14 @@ async def receive_controls(ws, proc, view_only, sound, window, clipboard):
             await sound.stop()
         elif msg.data in ("ack", "release"):
             command = msg.data
+        elif msg.data in ("microphone-on", "camera-on", "microphone-off", "camera-off"):
+            name, action = msg.data.split("-")
+            if inputs and action == "off":
+                await inputs.stop(ws, name)
+            elif inputs and enabled:
+                await inputs.start(ws, name)
+            else:
+                await ws.send_str(name + "-unavailable")
         elif msg.data in ("video-refresh", "video-jpeg"):
             if msg.data in recovery:
                 command = msg.data
@@ -206,6 +219,8 @@ async def receive_controls(ws, proc, view_only, sound, window, clipboard):
             if msg.data in ("control", "watch"):
                 enabled = msg.data == "control"
                 command = "focus" if enabled else "release"
+                if not enabled and inputs:
+                    await inputs.stop(ws)
             elif enabled and msg.data == "copy":
                 if clipboard:
                     command = "copy"
@@ -230,23 +245,23 @@ async def receive_controls(ws, proc, view_only, sound, window, clipboard):
 
 
 async def stream(ws, xid, fps, height, codec, view_only, cursor, metrics, allow_audio,
-                 clipboard, revoked=None):
+                 clipboard, inputs, revoked=None):
     flags = ["cursor"] if cursor else []
     if metrics:
         flags.append("metrics")
     sound = audio.Audio(ws, xid, allow_audio)
     proc = await asyncio.create_subprocess_exec(
         HELPER, xid, str(fps), str(height), codec, *flags, stdin=PIPE, stdout=PIPE)
-    tasks = [asyncio.create_task(send_video(ws, proc, sound)),
+    tasks = [asyncio.create_task(send_video(ws, proc, sound, inputs)),
              asyncio.create_task(receive_controls(ws, proc, view_only, sound,
-                                                  not xid.startswith("m"), clipboard))]
+                                                  not xid.startswith("m"), clipboard, inputs))]
     try:
         await asyncio.wait(tasks + ([revoked] if revoked else []), return_when=asyncio.FIRST_COMPLETED)
     finally:
         for task in tasks:
             task.cancel()
         results = await asyncio.gather(*tasks, return_exceptions=True)
-        await sound.stop()
+        await asyncio.gather(sound.stop(), inputs.stop(ws))
         proc.stdin.close()  # EOF releases pressed keys, buttons and the named pixmap.
         try:
             await asyncio.wait_for(proc.communicate(), 2)
@@ -262,11 +277,13 @@ async def stream(ws, xid, fps, height, codec, view_only, cursor, metrics, allow_
 
 class Gateway:
     def __init__(self, token, pinned=None, view_only=False, software=False, allow_audio=True,
-                 *, proxy_origins=(), pam_origin=None, fps=30, height=1080, clipboard=True):
+                 *, proxy_origins=(), pam_origin=None, fps=30, height=1080, clipboard=True,
+                 microphone=True, camera=True):
         self.token = token
         self.pinned = pinned
         self.view_only = view_only
         self.clipboard = clipboard and not view_only
+        self.inputs = devices.Devices(microphone and not view_only, camera and not view_only)
         self.software = software
         self.allow_audio = allow_audio and audio.available()
         self.proxy_origins = proxy_origins
@@ -308,6 +325,7 @@ class Gateway:
                                       "viewOnly": self.view_only, "pinned": bool(self.pinned),
                                       "typedKeys": True, "clientLayout": True, "resize": not self.view_only,
                                       "audio": self.allow_audio, "clipboard": self.clipboard,
+                                      "inputs": sorted(self.inputs.allowed),
                                       "clipboardLimit": CLIPBOARD_LIMIT if self.clipboard else 0,
                                       "metrics": True, "defaults": self.defaults})
         xid = request.match_info["xid"]
@@ -327,6 +345,8 @@ class Gateway:
 
     async def socket(self, request):
         limit = CLIPBOARD_CHUNK + 7 if self.clipboard else 1024
+        if self.inputs.allowed:
+            limit = devices.MAX_PACKET + 1
         ws = web.WebSocketResponse(heartbeat=15, max_msg_size=limit, compress=False)
         await ws.prepare(request)
         self.sockets[ws] = asyncio.current_task()
@@ -350,7 +370,7 @@ class Gateway:
             if hello.get("jpeg") is True:
                 codec, fps = "jpeg", min(fps, 15)
             await stream(ws, xid, fps, height, codec, self.view_only, hello.get("cursor") is True,
-                         hello.get("metrics") is True, self.allow_audio, self.clipboard, revoked)
+                         hello.get("metrics") is True, self.allow_audio, self.clipboard, self.inputs, revoked)
         except (ValueError, TypeError, asyncio.TimeoutError, web.HTTPException):
             return await self.reject(ws)
         finally:
@@ -407,7 +427,8 @@ async def serve(args, tls):
     token = secrets.token_urlsafe(24)
     gateway = Gateway(token, args.window, args.view_only, args.software, not args.no_audio,
                       proxy_origins=args.proxy_origins, pam_origin=args.pam_origin,
-                      fps=args.fps, height=args.height, clipboard=not args.no_clipboard)
+                      fps=args.fps, height=args.height, clipboard=not args.no_clipboard,
+                      microphone=not args.no_microphone, camera=not args.no_camera)
     host = socket.gethostname() if args.bind.is_unspecified else args.bind
     base = f"{'https' if tls else 'http'}://{host}:{args.port}"
     url = f"{args.proxy_origins[0] if args.proxy_origins else base}/#{token}"

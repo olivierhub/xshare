@@ -9,7 +9,8 @@ Build-Depends: debhelper-compat (= 13), pkg-config, python3 (>= 3.10),
  python3 (>= 3.11) | python3-tomli, python3-aiohttp,
  python3-yarl, libpam0g-dev, libx11-dev, libxi-dev, libxcomposite-dev, libxext-dev, libxdamage-dev,
  libxfixes-dev, libxrandr-dev, libxres-dev, libxrender-dev, libxtst-dev,
- libxkbcommon-dev, libavcodec-dev, libavutil-dev, libswscale-dev, libturbojpeg0-dev
+ libxkbcommon-dev, libavcodec-dev, libavutil-dev, libswscale-dev, libturbojpeg0-dev,
+ libpipewire-0.3-dev, libopus-dev
 
 Package: xshare
 Architecture: any

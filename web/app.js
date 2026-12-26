@@ -108,6 +108,7 @@ async function refresh(activate = null) {
     supportsMetrics = data.metrics === true;
     supportsResize = data.resize === true;
     supportsClipboard = data.clipboard === true && !!navigator.clipboard?.writeText;
+    configureDevices(data.inputs || []);
     clipboardLimit = data.clipboardLimit || 0;
     typedKeys = data.typedKeys === true;
     clientLayout = data.clientLayout === true;
@@ -283,7 +284,10 @@ function setControl(value) {
   $("keyboard").hidden = !active || !typedKeys;
   $("input-tools").hidden = $("cursor-info").hidden = !active;
   $("resize").hidden = !active || !supportsResize || selected.kind !== "window";
-  if (!active) setResize(false);
+  if (!active) {
+    setResize(false);
+    for (const device of sharing.values()) stopDevice(device);
+  }
   $("mode").textContent = active ? "Control on" : "View only";
   screenCanvas.classList.toggle("active", active);
   setClipboard(false);
@@ -677,6 +681,118 @@ function playAudio(s, packet) {
   } catch { error(); }
 }
 
+// Browser inputs are opt-in for each stream. Only a local button click can
+// request permission. Host replies can only start a previously approved track.
+const sharing = new Map();
+const deviceNames = {microphone:"Xshare Microphone", camera:"Xshare Camera"};
+function configureDevices(allowed) {
+  $("devices").hidden = !allowed.length;
+  for (const name of Object.keys(deviceNames)) {
+    const button = $(name);
+    button.hidden = !allowed.includes(name);
+    button.disabled = !navigator.mediaDevices?.getUserMedia || !window.MediaStreamTrackProcessor ||
+      (name === "microphone" ? !window.AudioEncoder : !window.OffscreenCanvas);
+    updateDevice(name);
+  }
+}
+function updateDevice(name) {
+  const device = sharing.get(name), button = $(name);
+  button.setAttribute("aria-pressed", !!device?.reader);
+  button.setAttribute("aria-busy", !!device && !device.reader);
+  button.title = button.disabled ? "Use Chrome over HTTPS or localhost" :
+    device?.reader ? "Stop sharing " + name : device ? "Cancel sharing " + name :
+    "Share this device’s " + name + " with apps on the host";
+  updateTabLabel();
+}
+function stopDevice(device, reason = "") {
+  if (sharing.get(device.name) !== device) return;
+  sharing.delete(device.name);
+  device.track?.stop();
+  device.reader?.cancel().catch(() => {});
+  if (device.encoder?.state === "configured") device.encoder.close();
+  if (device.track) send(device.name + "-off");
+  updateDevice(device.name);
+  if ($("notice").textContent === device.notice) $("notice").hidden = true;
+  if (reason) notice(reason);
+}
+for (const name of Object.keys(deviceNames)) {
+  $(name).onclick = async () => {
+    if (!controlling()) return;
+    focusKeyboard();
+    if (sharing.has(name)) return stopDevice(sharing.get(name));
+    const device = {name, ws:session.ws};
+    sharing.set(name, device);
+    updateDevice(name);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(name === "microphone" ?
+        {audio:{channelCount:1, sampleRate:48000, echoCancellation:true}} :
+        {video:{width:640, height:480, frameRate:{ideal:15, max:15}}});
+      const [track] = stream.getTracks();
+      // The permission prompt may outlive the session or a second click.
+      if (sharing.get(name) !== device) return track.stop();
+      device.track = track;
+      track.onended = () => stopDevice(device, deviceNames[name] + " disconnected.");
+      updateDevice(name);
+      send(name + "-on");
+    } catch (error) {
+      stopDevice(device, error.name === "NotAllowedError" ?
+        "Check your browser’s " + name + " permission." : "Cannot open the local " + name + ".");
+    }
+  };
+}
+function deviceStatus(text) {
+  const [name, status] = text.split("-");
+  const device = sharing.get(name);
+  if (!device?.track) return;
+  if (status !== "ready") return stopDevice(device, status === "busy" ?
+    deviceNames[name] + " is in use by another viewer." : "Cannot create " + deviceNames[name] + ". Check PipeWire on the host.");
+  if (!device.reader) forwardDevice(device);
+}
+function devicePacket(device, tag, data) {
+  if (sharing.get(device.name) !== device || device.ws.readyState !== WebSocket.OPEN ||
+      device.ws.bufferedAmount > 128 * 1024) return;
+  const packet = new Uint8Array(1 + data.byteLength);
+  packet[0] = tag;
+  if (tag === 8) data.copyTo(packet.subarray(1));
+  else packet.set(new Uint8Array(data), 1);
+  device.ws.send(packet);
+}
+async function forwardDevice(device) {
+  const {name, track} = device;
+  const failed = () => stopDevice(device, "Cannot forward this " + name + ".");
+  try {
+    device.reader = new MediaStreamTrackProcessor({track, maxBufferSize:1}).readable.getReader();
+    const canvas = name === "camera" ? new OffscreenCanvas(640, 480) : null;
+    const ctx = canvas?.getContext("2d", {alpha:false});
+    updateDevice(name);
+    device.notice = "Sharing with host apps. Select " + deviceNames[name] + " in the app.";
+    notice(device.notice);
+    while (sharing.get(name) === device) {
+      const {done, value:frame} = await device.reader.read();
+      if (done) break;
+      try {
+        if (canvas) {
+          if (device.ws.bufferedAmount > 128 * 1024) continue;
+          const scale = Math.min(640 / frame.displayWidth, 480 / frame.displayHeight);
+          const w = frame.displayWidth * scale, h = frame.displayHeight * scale;
+          ctx.fillRect(0, 0, 640, 480);
+          ctx.drawImage(frame, (640-w)/2, (480-h)/2, w, h);
+          const jpeg = await canvas.convertToBlob({type:"image/jpeg", quality:.74});
+          if (jpeg.size <= 256 * 1024) devicePacket(device, 9, await jpeg.arrayBuffer());
+        } else {
+          if (!device.encoder) {
+            device.encoder = new AudioEncoder({output:chunk => devicePacket(device, 8, chunk), error:failed});
+            device.encoder.configure({codec:"opus", bitrate:32000, sampleRate:frame.sampleRate,
+              numberOfChannels:frame.numberOfChannels});
+          }
+          if (device.encoder.encodeQueueSize < 6) device.encoder.encode(frame);
+        }
+      } finally { frame.close(); }
+    }
+    stopDevice(device);
+  } catch { failed(); }
+}
+
 // Annex B puts the stream's actual profile, constraints and level in its SPS.
 function codecName(data) {
   for (let i = 0; i + 6 < data.length; i++) {
@@ -794,6 +910,7 @@ function connect() {
       else if (bytes[0] === 5) playAudio(s, event.data);
       else decode(s, bytes);
     }
+    else if (/^(microphone|camera)-/.test(event.data)) deviceStatus(event.data);
     else if (event.data === "video-reset") resetDecoder(s);
     else if (event.data.startsWith("skipped ")) s.skipped = Number(event.data.slice(8));
     else if (event.data === "clipboard-unavailable") notice("Could not transfer the clipboard. Use text or a PNG up to 32 MiB.");
@@ -920,7 +1037,13 @@ toolbarTab.onkeydown = event => {
 function showControls(open) {
   $("bar").hidden = $("info").hidden = !open;
   toolbarTab.setAttribute("aria-expanded", open);
-  const label = open ? "Hide controls" : "Show controls";
+  updateTabLabel();
+}
+function updateTabLabel() {
+  const action = $("bar").hidden ? "Show controls" : "Hide controls";
+  const active = [...sharing.values()].filter(device => device.track).map(device => device.name);
+  const label = active.length ? action + " · Sharing " + active.join(" and ") : action;
+  toolbarTab.classList.toggle("sharing", active.length > 0);
   toolbarTab.setAttribute("aria-label", label);
   toolbarTab.title = label + " · Drag left or right to move";
 }

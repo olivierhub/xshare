@@ -108,6 +108,9 @@ summary span {margin-left: 5px}
 #bar .icon {padding: 0; width: 34px}
 #bar :is(.settings-tools, #input-tools) button {border: 1px solid var(--line); color: var(--dim)}
 #bar :is(.settings-tools, #input-tools) button[aria-pressed=true] {background: #aba0ff20; color: var(--accent); border-color: #aba0ff55}
+#bar #input-tools #devices [aria-busy=true] {color: #f9d689; border-color: #f9d68988}
+#bar #input-tools #devices [aria-pressed=true] {background: #ff666629; color: #ff9898; border-color: #ff808088}
+#toolbar-tab.sharing::after {content: ""; position: absolute; right: 6px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: #ff7272}
 #cursor-controls {display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 13px}
 #cursor-mode {color: var(--text)}
 select {padding: 0 7px; font-size: 13px}
@@ -154,7 +157,7 @@ option {background: var(--surface)}
   #bar button {padding: 0 8px}
   #current {padding-left: 9px}
 }
-@media (max-width: 1250px) {
+@media (max-width: 1320px) {
   #input-tools {order: 1; flex-basis: 100%; padding-top: 8px; border-top: 1px solid var(--line)}
 }
 @media (max-width: 790px) {
