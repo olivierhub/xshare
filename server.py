@@ -1,5 +1,6 @@
 """Small single-user web gateway. All X11 work stays in short-lived worker processes."""
 import asyncio
+import inspect
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ from settings import FPS, HEIGHTS, parse_args
 BASE = Path(__file__).resolve().parent
 HELPER = BASE / "xshare-capture"
 PIPE = asyncio.subprocess.PIPE
+CLIPBOARD_LIMIT = 64 * 1024
 
 # Physical evdev positions identify held keys even when their characters change.
 KEYS = {}
@@ -86,11 +88,20 @@ async def headers(request, handler):
 
 async def asset(request):
     name = request.match_info.get("name", "index.html")
-    return web.FileResponse(BASE / "web" / name)
+    response = web.FileResponse(BASE / "web" / name)
+    if name.endswith(".webmanifest"):
+        response.content_type = "application/manifest+json"
+    return response
 
 
-def input_command(message):
+def input_command(message, *, window=False):
     if not isinstance(message, list) or not message:
+        return None
+    if window and message[0] == "resize" and len(message) == 3:
+        _, width, height = message
+        if (type(width) is int and type(height) is int and
+                64 <= width <= 3840 and 64 <= height <= 2160):
+            return f"resize {width} {height}"
         return None
     if message[0] == "text" and len(message) == 2:
         value = message[1]
@@ -128,7 +139,7 @@ async def send_video(ws, proc, sound):
             await ws.send_bytes(packet)
 
 
-async def receive_controls(ws, proc, view_only, sound):
+async def receive_controls(ws, proc, view_only, sound, window, clipboard):
     enabled = False
     async for msg in ws:
         if msg.type != WSMsgType.TEXT:
@@ -144,14 +155,25 @@ async def receive_controls(ws, proc, view_only, sound):
             if msg.data in ("control", "watch"):
                 enabled = msg.data == "control"
                 command = "focus" if enabled else "release"
-            elif enabled:
-                command = input_command(json.loads(msg.data))
+            elif enabled and msg.data == "copy":
+                if clipboard:
+                    command = "copy"
+            elif enabled and msg.data.startswith("paste "):
+                # The worker protocol is line-oriented. Never interpolate clipboard text.
+                data = msg.data[6:].encode()
+                if clipboard and 0 < len(data) <= CLIPBOARD_LIMIT and b"\0" not in data:
+                    command = "paste " + data.hex()
+                else:
+                    await ws.send_str("clipboard-unavailable")
+            elif enabled and len(msg.data) <= 1024:
+                command = input_command(json.loads(msg.data), window=window)
         if command:
             proc.stdin.write((command + "\n").encode("ascii"))
             await proc.stdin.drain()
 
 
-async def stream(ws, xid, fps, height, codec, view_only, cursor, metrics, allow_audio, revoked=None):
+async def stream(ws, xid, fps, height, codec, view_only, cursor, metrics, allow_audio,
+                 clipboard, revoked=None):
     flags = ["cursor"] if cursor else []
     if metrics:
         flags.append("metrics")
@@ -159,7 +181,8 @@ async def stream(ws, xid, fps, height, codec, view_only, cursor, metrics, allow_
     proc = await asyncio.create_subprocess_exec(
         HELPER, xid, str(fps), str(height), codec, *flags, stdin=PIPE, stdout=PIPE)
     tasks = [asyncio.create_task(send_video(ws, proc, sound)),
-             asyncio.create_task(receive_controls(ws, proc, view_only, sound))]
+             asyncio.create_task(receive_controls(ws, proc, view_only, sound,
+                                                  not xid.startswith("m"), clipboard))]
     try:
         await asyncio.wait(tasks + ([revoked] if revoked else []), return_when=asyncio.FIRST_COMPLETED)
     finally:
@@ -182,17 +205,18 @@ async def stream(ws, xid, fps, height, codec, view_only, cursor, metrics, allow_
 
 class Gateway:
     def __init__(self, token, pinned=None, view_only=False, software=False, allow_audio=True,
-                 *, proxy_origins=(), pam_origin=None, fps=30, height=1080):
+                 *, proxy_origins=(), pam_origin=None, fps=30, height=1080, clipboard=True):
         self.token = token
         self.pinned = pinned
         self.view_only = view_only
+        self.clipboard = clipboard and not view_only
         self.software = software
         self.allow_audio = allow_audio and audio.available()
         self.proxy_origins = proxy_origins
         self.password = auth.PasswordLogin(pam_origin)
         self.defaults = {"fps": fps, "height": height}
         self.thumbnails = asyncio.Semaphore(2)
-        self.sockets = set()
+        self.sockets = {}
 
     def authorized(self, request, value):
         return isinstance(value, str) and (
@@ -225,8 +249,9 @@ class Gateway:
             items = await sources(self.pinned, bounds=request.query.get("bounds") == "1")
             return web.json_response({"items": list(items.values()), "host": socket.gethostname(),
                                       "viewOnly": self.view_only, "pinned": bool(self.pinned),
-                                      "typedKeys": True, "clientLayout": True,
-                                      "audio": self.allow_audio, "metrics": True, "defaults": self.defaults})
+                                      "typedKeys": True, "clientLayout": True, "resize": not self.view_only,
+                                      "audio": self.allow_audio, "clipboard": self.clipboard,
+                                      "metrics": True, "defaults": self.defaults})
         xid = request.match_info["xid"]
         async with self.thumbnails:
             item = (await sources(self.pinned)).get(xid)
@@ -243,12 +268,16 @@ class Gateway:
             return web.Response(body=data[5:], content_type="image/jpeg")
 
     async def socket(self, request):
-        ws = web.WebSocketResponse(heartbeat=15, max_msg_size=1024, compress=False)
+        limit = CLIPBOARD_LIMIT + 7 if self.clipboard else 1024
+        ws = web.WebSocketResponse(heartbeat=15, max_msg_size=limit, compress=False)
         await ws.prepare(request)
-        self.sockets.add(ws)
+        self.sockets[ws] = asyncio.current_task()
         try:
             # Authenticate before starting an X11 worker. Never put secrets in a query string.
-            hello = await ws.receive_json(timeout=5)
+            raw = await ws.receive_str(timeout=5)
+            if len(raw) > 1024:
+                return await self.reject(ws)
+            hello = json.loads(raw)
             if not isinstance(hello, dict) or not self.authorized(request, hello.get("token")):
                 return await self.reject(ws)
             revoked = self.password.sessions.get(hello["token"])
@@ -263,11 +292,11 @@ class Gateway:
             if hello.get("jpeg") is True:
                 codec, fps = "jpeg", min(fps, 15)
             await stream(ws, xid, fps, height, codec, self.view_only, hello.get("cursor") is True,
-                         hello.get("metrics") is True, self.allow_audio, revoked)
+                         hello.get("metrics") is True, self.allow_audio, self.clipboard, revoked)
         except (ValueError, TypeError, asyncio.TimeoutError, web.HTTPException):
             return await self.reject(ws)
         finally:
-            self.sockets.discard(ws)
+            self.sockets.pop(ws)
         return ws
 
     async def reject(self, ws):
@@ -279,12 +308,17 @@ class Gateway:
             self.password.revoke(token)
         for ws in list(self.sockets):
             await ws.close(code=1001, message=b"Server stopped")
+        # Older aiohttp versions stop tracking disconnected requests while
+        # their workers are still releasing X11 input and draining the pipes.
+        if self.sockets:
+            await asyncio.wait(list(self.sockets.values()), timeout=3)
 
     def app(self):
         app = web.Application(middlewares=[headers, self.check_origin])
         app.on_shutdown.append(self.shutdown)
         app.router.add_get("/", asset)
         app.router.add_get(r"/{name:app\.js|style\.css|mark\.svg}", asset)
+        app.router.add_get(r"/{name:manifest\.webmanifest|sw\.js|icon-(?:192|512)\.png}", asset)
         app.router.add_get("/api/auth", self.password.methods)
         app.router.add_post("/api/login", self.password.login)
         app.router.add_post("/api/logout", self.password.logout)
@@ -315,18 +349,22 @@ async def serve(args, tls):
     token = secrets.token_urlsafe(24)
     gateway = Gateway(token, args.window, args.view_only, args.software, not args.no_audio,
                       proxy_origins=args.proxy_origins, pam_origin=args.pam_origin,
-                      fps=args.fps, height=args.height)
+                      fps=args.fps, height=args.height, clipboard=not args.no_clipboard)
     host = socket.gethostname() if args.bind.is_unspecified else args.bind
     base = f"{'https' if tls else 'http'}://{host}:{args.port}"
     url = f"{args.proxy_origins[0] if args.proxy_origins else base}/#{token}"
-    runner = web.AppRunner(gateway.app(), access_log=None, shutdown_timeout=3)
+    # aiohttp 3.8 accepts shutdown_timeout only on the site.
+    runner_timeout = "shutdown_timeout" in inspect.signature(web.BaseRunner).parameters
+    timeout = {"shutdown_timeout": 3}
+    runner = web.AppRunner(gateway.app(), access_log=None, **(timeout if runner_timeout else {}))
     await runner.setup()
     watch = link = None
     stopped = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stopped.set)
     try:
-        await web.TCPSite(runner, str(args.bind), args.port, ssl_context=tls).start()
+        await web.TCPSite(runner, str(args.bind), args.port, ssl_context=tls,
+                          **({} if runner_timeout else timeout)).start()
         if args.action == "service":
             # Keep one connection to this X server. LXDE can log out while systemd
             # and SSH sessions survive, and the next desktop can reuse DISPLAY.
@@ -341,12 +379,13 @@ async def serve(args, tls):
             link = path
             notify_ready()
             print(f"Listening on {base}. Run xshare link to get the private URL.", flush=True)
-            async with asyncio.TaskGroup() as group:
-                end = group.create_task(stopped.wait())
-                logout = group.create_task(watch.wait())
-                _, pending = await asyncio.wait([end, logout], return_when=asyncio.FIRST_COMPLETED)
-                for task in pending:
+            tasks = [asyncio.create_task(stopped.wait()), asyncio.create_task(watch.wait())]
+            try:
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in tasks:
                     task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
         else:
             print(f"Open this private link in Chrome\n\n  {url}\n\n"
                   "Keep the link private. Ctrl+C stops sharing and invalidates the key.", flush=True)

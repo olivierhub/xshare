@@ -12,7 +12,7 @@ case "$1" in
     make rpm
     dnf -y install ./dist/x86_64/xshare-[0-9]*.rpm
     ;;
-  debian)
+  debian|ubuntu-22.04|ubuntu-24.04)
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
     apt-get install -y --no-install-recommends build-essential xvfb xauth openbox \
@@ -27,6 +27,8 @@ esac
 xshare check-config --config /usr/share/xshare/config.toml
 xvfb-run -a xshare list >/dev/null
 test -f /usr/lib/systemd/user/xshare.service
-test -f /usr/libexec/xshare/web/index.html
+for asset in index.html manifest.webmanifest sw.js icon-192.png icon-512.png; do
+  test -s "/usr/libexec/xshare/web/$asset"
+done
 test -x /usr/libexec/xshare/xshare-pam
 test -f /etc/pam.d/xshare

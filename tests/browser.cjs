@@ -135,6 +135,13 @@ async function keyboardTest(page, url) {
     };
     await page.goto(url.split("#")[0]);
     await page.waitForSelector("#login");
+    await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    const cdp = await page.context().newCDPSession(page);
+    const manifest = await cdp.send("Page.getAppManifest");
+    assert.deepEqual(manifest.errors, []);
+    assert.equal(JSON.parse(manifest.data).start_url, "/");
+    const {installabilityErrors} = await cdp.send("Page.getInstallabilityErrors");
+    assert.deepEqual(installabilityErrors.filter(e => e.errorId !== "in-incognito"), []);
     assert(await page.isHidden("#signin"));
     assert(await page.isHidden("#switch-login"));
     await shot("login");
@@ -194,6 +201,45 @@ async function keyboardTest(page, url) {
     cmd("resize");
     await page.waitForFunction(() => document.getElementById("screen").width === 642);
     await color([16,128,240]);
+    await page.click("#resize");
+    const exact = () => page.waitForFunction(() => {
+      const {width, top, bottom} = document.getElementById("stage").getBoundingClientRect();
+      const canvas = document.getElementById("screen");
+      const height = Math.round(bottom * devicePixelRatio) - Math.round(top * devicePixelRatio);
+      return canvas.width === (Math.round(width * devicePixelRatio) & ~1) &&
+        canvas.height === (height & ~1) &&
+        Math.abs(canvas.getBoundingClientRect().width * devicePixelRatio - canvas.width) < .1;
+    });
+    await exact();
+    await page.setViewportSize({width:993, height:653});
+    await exact();
+    assert.equal(await page.textContent("#resize span"), "1:1");
+    await cdp.send("Emulation.setDeviceMetricsOverride", {width:650, height:515, deviceScaleFactor:2, mobile:false});
+    await exact();
+    assert.equal(await page.locator("#screen").evaluate(el => el.width), 1300);
+    await cdp.send("Emulation.setDeviceMetricsOverride", {width:854, height:627, deviceScaleFactor:1.25, mobile:false});
+    await exact();
+    assert.equal(await page.locator("#screen").evaluate(el => el.width), 1068);
+    await cdp.send("Emulation.clearDeviceMetricsOverride");
+    await page.setViewportSize({width:1250,height:800});
+    await page.click("#detach");
+    await page.waitForSelector("#detached");
+    await page.waitForFunction(() => detached.document.querySelector("#resize span").textContent === "1:1");
+    assert(await page.evaluate(() => detached.document.getElementById("viewer").classList.contains("compact")));
+    cmd("paint");
+    await page.waitForFunction(() => {
+      const pixels = detached.document.getElementById("screen").getContext("2d").getImageData(25,25,1,1);
+      return pixels.data[0] > 200 && pixels.data[2] < 60;
+    });
+    await page.click("#return");
+    await exact();
+    await page.click("#resize");
+    await color([241,187,19]);
+    assert.equal(await page.textContent("#mode"), "Control on");
+    await page.click("#screen");
+    await page.keyboard.press("a");
+    await color([16,128,240]);
+    console.log("Pixel-matched host resizing, detach and return OK");
     cmd("minimize");
     await page.getByText("Show on desktop").first().waitFor();
     await page.click("#retry");
@@ -216,6 +262,7 @@ async function keyboardTest(page, url) {
     await page.click("#display-btn");
     await page.waitForSelector("#screen");
     await page.click("#control");
+    assert(await page.isHidden("#resize"));
     await page.click("#apps-btn");
     await page.click("#pick-btn");
     await page.keyboard.press("Escape");
@@ -280,6 +327,38 @@ async function keyboardTest(page, url) {
     await hostPage.waitForFunction(text => document.querySelector("input").value === text, "été" + accents)
       .catch(async () => assert.equal(await hostPage.inputValue("input"), "été" + accents));
     console.log("Chrome to Chrome video and typing OK");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {origin:new URL(url).origin});
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+    const expectClipboard = async expected => {
+      for (let i = 0; i < 50; i++) {
+        if (await clipboard() === expected) return;
+        await wait(50);
+      }
+      assert.equal(await clipboard(), expected);
+    };
+    await page.click("#clipboard");
+    await page.evaluate(() => navigator.clipboard.writeText("client sentinel"));
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press("Control+c");
+    await expectClipboard("été" + accents);
+    const pasted = "Client → host 🎨 €".repeat(220);
+    await page.evaluate(text => navigator.clipboard.writeText(text), pasted);
+    await page.keyboard.press("Control+v");
+    await hostPage.waitForFunction(text => document.querySelector("input").value === text, pasted);
+    await page.evaluate(() => navigator.clipboard.writeText("unchanged"));
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press("Control+x");
+    await hostPage.waitForFunction(() => document.querySelector("input").value === "");
+    await expectClipboard(pasted);
+    await page.click("#clipboard");
+    await page.evaluate(() => navigator.clipboard.writeText("local only"));
+    await page.keyboard.type("host only");
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press("Control+c");
+    await wait(300);
+    assert.equal(await clipboard(), "local only");
+    await page.click("#screen");
+    console.log("Opt-in clipboard copy, cut and Unicode paste OK");
     // Change the X cursor without moving the mouse. Neither the graphic nor
     // the hotspot is part of the window pixmap or of a video frame.
     await hostPage.evaluate(() => {

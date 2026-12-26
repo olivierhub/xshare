@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111216">
   <title>Xshare</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="icon" href="/mark.svg">
   <link rel="stylesheet" href="/style.css">
   <script defer src="/app.js"></script>
@@ -18,6 +20,7 @@
     <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
     <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
     <symbol id="open" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="detach-icon" viewBox="0 0 24 24"><path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M10 14 21 3m-8 0h8v8"/></symbol>
     <symbol id="power" viewBox="0 0 24 24"><path d="M12 3v9M6 5.5a9 9 0 1 0 12 0"/></symbol>
     <symbol id="pointer" viewBox="0 0 24 24"><path d="m4 3 6.7 18 2.5-7.5 7.8-3z"/></symbol>
     <symbol id="full" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5"/></symbol>
@@ -29,6 +32,7 @@
   <header id="mast">
     <div class="wrap row">
       <div class="brand"><img src="/mark.svg" alt="" width="33" height="33">Xshare</div>
+      <button id="install" hidden>Install Xshare</button>
       <div id="connected" class="row" hidden>
         <span class="dot"></span><span id="host"></span>
         <button id="leave" class="icon" title="Disconnect and sign out" aria-label="Disconnect"><svg><use href="#power"/></svg></button>
@@ -98,6 +102,12 @@
     </details>
   </main>
 
+  <main id="detached" hidden>
+    <svg><use href="#detach-icon"/></svg>
+    <h1 id="detached-name"></h1>
+    <p>Keep this page open while using the detached window.</p>
+    <button id="return" class="primary">Bring back here</button>
+  </main>
   <section id="viewer" hidden>
     <div id="bar" class="row">
       <button id="back-btn" title="Back to sources"><svg><use href="#back"/></svg><span>Sources</span></button>
@@ -118,6 +128,7 @@
           <option value="15">15 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option>
         </select>
         <button id="control" aria-pressed="false" title="Bring the window forward and use the desktop keyboard and mouse"><svg><use href="#pointer"/></svg><span>Control</span></button>
+        <button id="detach" class="icon" title="Detach to a separate window" aria-label="Detach"><svg><use href="#detach-icon"/></svg></button>
         <button id="fullscreen" class="icon" title="Full screen" aria-label="Full screen"><svg><use href="#full"/></svg></button>
       </div>
     </div>
@@ -152,6 +163,8 @@
     </div>
     <div id="info" class="row">
       <span class="dot"></span><span id="mode">View only</span>
+      <button id="resize" aria-pressed="false" title="Resize the host window to match the viewer’s display pixels" hidden>Auto-resize<span></span></button>
+      <button id="clipboard" aria-pressed="false" title="Transfer plain text with Ctrl+C, Ctrl+X and Ctrl+V" hidden>Clipboard</button>
       <label id="cursor-controls" hidden>Cursor
         <select id="cursor-mode" aria-label="Cursor mode">
           <option value="auto" title="Follow your mouse with the app's cursor, using an arrow if it disappears">Auto</option>

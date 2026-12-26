@@ -20,12 +20,37 @@ Open the private link printed in the terminal. The launcher builds the native he
 - While viewing a display, open **Apps** and search by title, or choose **Pick on display** and click a highlighted window. The picker uses the desktop stacking order. Selection clicks stay in the browser. **Esc** cancels picking. The display button next to the window title returns to the previous monitor. Switching sources starts in view-only mode.
 - **Show on desktop** activates a minimized window or switches to its workspace. This changes what someone at the host sees.
 - Streams start in **View only**. Press **Control** to bring the window forward, then click inside it to type, drag, scroll or right-click. Press Control again to release input.
+- For sharper text, enable **Control** and **Auto-resize** on a window. This resizes the actual host app. **1:1** means each video pixel maps to one display pixel. See [Fitting a window](#fitting-a-window).
+- Use **Detach** next to Full screen to move the live stream into a floating window. You can also [install Xshare](#install-and-detach) for a standalone app window.
+- For plain text, turn on **Control** and **Clipboard** with **Client layout** selected. Use **Ctrl+C**, **Ctrl+X** and **Ctrl+V** in the streamed app. See [Clipboard](#clipboard).
 - **Client layout** is the default. Type as you would in a local Chrome text field. On French AZERTY, press the dead `^` key followed by Space for `^`, or by `e` for `ê`. Chrome finishes composing text locally. Xshare sends shortcuts and navigation as key events. For games that depend on key positions or holding a letter down, choose **Physical keys**.
 - With **Control** on, the **Cursor** menu in the bottom bar changes how the pointer appears. The setting applies immediately. Choose a mode before entering full screen or press **Esc** to show the controls again.
 - Use **HUD** to overlay live stream statistics, including in full screen. Click it again to hide the overlay.
 - Click **App sound** to hear the selected application, or **Desktop sound** while sharing a monitor. Sound starts off. Click the button again to stop listening.
 - Choose a maximum resolution and frame rate. The default is 1080p at up to 30 fps. Changing either restarts capture in view-only mode. The stream preserves aspect ratio, so portrait and ultrawide sources may use fewer pixels. Static sources can show 0 fps while connected.
 - Use **Sources** to switch, or **Esc** to leave full screen. Disconnect in the picker to forget the key in this browser tab.
+
+### Fitting a window
+
+By default the browser scales the video to fit and preserves the source's proportions. For a single window, **Auto-resize** asks X11 to match the available viewer area after you finish resizing the browser. It accounts for zoom and display density. The encoder uses even dimensions, so an odd spare pixel may remain at the edge. Monitors always keep their desktop resolution.
+
+**Scaled** means the video still needs scaling. Choose a higher maximum resolution if the viewer exceeds the current limit. For example, 1080p allows up to 1920 × 1080 physical pixels. Changing resolution starts a new stream, so enable Control and Auto-resize again. Maximized, fixed-size or tiled windows can ignore resize requests. Terminals may round to whole character cells. Menus can temporarily expand the capture area.
+
+The change is visible on the host. Turning off Auto-resize or releasing Control stops further requests and leaves the window at its last size.
+
+### Install and detach
+
+Open Xshare over trusted HTTPS or on a loopback address, including through an SSH tunnel. Choose **Install Xshare** when offered, or use Chrome's install command. The installed app starts at the site's root without an access key in the shortcut. Sign in or paste your private link when prompted. Streaming still requires a connection to the host.
+
+**Detach** uses Chrome's Document Picture-in-Picture window when available. Other browsers can open a separate pop-up. Keep the original page open. Close the floating window or choose **Bring back here** on the original page to return without reconnecting. The browser controls the outer window frame and may show the site address.
+
+Installed and detached viewers hide both toolbars after a few seconds. Move the pointer to the top center to bring them back. The bars overlay the video so revealing them keeps the same window size.
+
+### Clipboard
+
+Clipboard transfer starts off. With **Clipboard** on, copy or cut a selection in the focused app to put it on the browser device's clipboard. Paste sends the browser's plain text to the X11 clipboard and presses Ctrl+V in the app. Each transfer can contain up to 64 KiB of UTF-8 text. Images, files, rich text and the X11 middle-click selection are unsupported. Apps with different shortcuts, including some terminals, may not support these actions.
+
+Xshare listens for a new X11 clipboard selection briefly after a copy or cut. The clipboard is shared across the whole desktop, even for a pinned window. Pasting replaces its contents. Browser clipboard permissions and focus can affect transfers. Switching keyboard modes or releasing Control turns transfer off. To prevent clients from requesting transfers, use `--no-clipboard` or set `clipboard = false` under `[stream]`.
 
 ### Menus and dialogs
 
@@ -66,6 +91,9 @@ The packages include the compiled helper, web client and an opt-in systemd user 
 sudo dnf install ./dist/x86_64/xshare-0.2.0-1.fc44.x86_64.rpm
 # Debian 13
 sudo apt install ./dist/xshare_0.2.0-1_amd64.deb
+# Ubuntu 22.04 or 24.04, using the matching release download
+sudo apt install ./dist/xshare_0.2.0-1_amd64-ubuntu-22.04.deb
+sudo apt install ./dist/xshare_0.2.0-1_amd64-ubuntu-24.04.deb
 ```
 
 Run the next steps as the desktop user in an X11 terminal. Stop any foreground Xshare process on the same port before starting the service. This invalidates its previous link.
@@ -139,7 +167,7 @@ The Python gateway uses aiohttp to serve local HTML, CSS and JavaScript. No exte
 
 ### Scope
 
-This prototype targets Linux X11, an EWMH window manager and a current desktop Chrome browser. Steam games, external file choosers and overlays can belong to a different X11 client. Select them separately when listed or share the corresponding monitor. Minimized windows pause. Some applications stop rendering in the background. Exclusive fullscreen games, captured relative mouse input, browser-reserved shortcuts and gamepads may not work. There is no clipboard forwarding. The WebSocket transport can build latency on lossy links.
+This prototype targets Linux X11, an EWMH window manager and a current desktop Chrome browser. Steam games, external file choosers and overlays can belong to a different X11 client. Select them separately when listed or share the corresponding monitor. Minimized windows pause. Some applications stop rendering in the background. Exclusive fullscreen games, captured relative mouse input, browser-reserved shortcuts and gamepads may not work. The WebSocket transport can build latency on lossy links.
 
 ## Dependencies and checks
 
@@ -147,11 +175,11 @@ This prototype targets Linux X11, an EWMH window manager and a current desktop C
 
 `make dist` produces a source tarball in `dist/`. Use `make rpm` on Fedora or `make deb` on Debian. See [the container build script](packaging/ci.sh) for distribution dependencies and installation checks. The Fedora RPM links against the system FFmpeg libraries. If those lack both H.264 encoders the viewer falls back to JPEG.
 
-The [GitHub Actions workflow](.github/workflows/packages.yml) builds and tests both x86-64 packages on pull requests, pushes to main and manual runs. A matching version tag such as `v0.1.0` prepares a draft release with the source archive, source and binary RPMs, DEB and checksums. Keep the spec and Debian changelog versions aligned before tagging. These packages are unsigned.
+The [GitHub Actions workflow](.github/workflows/packages.yml) builds and tests x86-64 packages for Fedora 44, Debian 13, Ubuntu 22.04 and Ubuntu 24.04 on pull requests, pushes to main and manual runs. A matching version tag such as `v0.2.0` prepares a draft release with the source archive, source and binary RPMs, three distribution-specific DEBs and checksums. Keep the spec and Debian changelog versions aligned before tagging. These packages are unsigned.
 
 ### Running from source
 
-The host needs Python 3.11+ with aiohttp, wmctrl, make, a C11 compiler and pkg-config. The native dependencies are listed under `PKGS` in the Makefile. On the development machine they come from Fedora's X11 development packages (including `libXi-devel`, `libXres-devel` and `libXrender-devel`), FFmpeg development libraries, libjpeg-turbo and libxkbcommon-devel. To check a new machine, run `make` and `python3 -c 'import aiohttp'`. Confirm that `./xshare list` shows sources before connecting. For missing sources, check `DISPLAY`, `XAUTHORITY` and the window manager from the desktop session.
+The host needs Python 3.10+ with aiohttp, wmctrl, make, a C11 compiler and pkg-config. Python 3.10 also needs tomli (`python3-tomli` on Ubuntu 22.04). The native dependencies are listed under `PKGS` in the Makefile. On the development machine they come from Fedora's X11 development packages (including `libXi-devel`, `libXres-devel` and `libXrender-devel`), FFmpeg development libraries, libjpeg-turbo and libxkbcommon-devel. To check a new machine, run `make` and `python3 -c 'import aiohttp'`. Confirm that `./xshare list` shows sources before connecting. For missing sources, check `DISPLAY`, `XAUTHORITY` and the window manager from the desktop session.
 
 Audio requires `pactl` with JSON support, `parec` with stream monitoring, `libopus.so.0`, a PulseAudio server or PipeWire's PulseAudio compatibility service, and Chrome with WebCodecs. Per-app matching uses XRes 1.2 and Linux procfs. The optional audio test runs its own PipeWire server and null sink. It also needs WirePlumber, `pipewire-pulse`, `dbus-run-session` and `paplay`.
 

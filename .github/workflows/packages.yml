@@ -21,6 +21,10 @@ jobs:
             image: fedora:44
           - distro: debian
             image: debian:trixie-slim
+          - distro: ubuntu-22.04
+            image: ubuntu:22.04
+          - distro: ubuntu-24.04
+            image: ubuntu:24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, SHA-256 support
         with:
@@ -38,6 +42,11 @@ jobs:
           mkdir artifacts
           if [[ "${{ matrix.distro }}" == fedora ]]; then
             cp dist/xshare-*.tgz dist/*.src.rpm dist/x86_64/xshare-[0-9]*.rpm artifacts/
+          elif [[ "${{ matrix.distro }}" == ubuntu-* ]]; then
+            # Keep each distribution's linked binaries distinct in the merged release.
+            for deb in dist/xshare_*.deb; do
+              cp "$deb" "artifacts/$(basename "$deb" .deb)-${{ matrix.distro }}.deb"
+            done
           else
             cp dist/xshare_*.deb artifacts/
           fi

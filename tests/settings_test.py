@@ -33,6 +33,7 @@ pam_origin = "https://b.example"
 allow_control = false
 window = "0X1234"
 audio = false
+clipboard = false
 fps = 15
 height = 720
 """)
@@ -46,6 +47,9 @@ height = 720
         args = parse_args(["--config", str(self.path), "--port", "9876", "--software"])
         self.assertEqual(args.port, 9876)
         self.assertTrue(args.view_only and args.no_audio and args.software)
+        self.assertTrue(args.no_clipboard)
+        self.assertTrue(parse_args(["--no-clipboard"]).no_clipboard)
+        self.assertFalse(parse_args([]).no_clipboard)
 
     def test_reject_invalid_settings(self):
         for value in [

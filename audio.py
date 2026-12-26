@@ -114,12 +114,14 @@ async def wait_for_change(watcher):
     if not watcher:
         await asyncio.sleep(1)
         return
+    async def changed():
+        while line := await watcher.stdout.readline():
+            if b"on sink-input " in line:
+                return
+        raise OSError("Playback subscription closed")
+
     try:
-        async with asyncio.timeout(3):
-            while line := await watcher.stdout.readline():
-                if b"on sink-input " in line:
-                    return
-            raise OSError("Playback subscription closed")
+        await asyncio.wait_for(changed(), 3)
     except asyncio.TimeoutError:
         pass
 

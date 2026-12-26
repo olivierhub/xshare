@@ -1,4 +1,5 @@
 #include "input.h"
+#include "clipboard.h"
 #include "popups.h"
 #include "video.h"
 #include "keyboard.h"
@@ -13,6 +14,7 @@ static KeyCode keys[256];
 static bool buttons[10];
 
 void release_inputs(Display *d) {
+    clipboard_cancel();
     for (int i = 1; i < 10; ++i) {
         if (buttons[i])
             XTestFakeButtonEvent(d, i, False, 0);
@@ -76,11 +78,55 @@ static void request_focus(Source *s) {
     XSendEvent(s->d, s->root, False, SubstructureRedirectMask | SubstructureNotifyMask, &msg);
 }
 
+static void key_event(Source *s, KeyCode code, bool down, unsigned character) {
+    if (!down) {
+        if (keys[code])
+            XTestFakeKeyEvent(s->d, keys[code], False, 0);
+        keys[code] = 0;
+    } else if (!focused(s)) {
+        release_inputs(s->d);
+        record(STATUS, "blocked", 7);
+    } else if (!keys[code]) {
+        if (character)
+            press_character(s->d, code, character, keys);
+        else {
+            XTestFakeKeyEvent(s->d, code, True, 0);
+            keys[code] = code;
+        }
+    }
+}
+
 void handle_input(Source *s, const char *line) {
     int a, b, btn, down;
     unsigned character = 0;
     if (!strcmp(line, "focus")) {
         request_focus(s);
+    } else if (!strcmp(line, "copy")) {
+        if (focused(s))
+            clipboard_watch(s->d);
+    } else if (!strncmp(line, "paste ", 6)) {
+        if (!focused(s)) {
+            release_inputs(s->d);
+            record(STATUS, "blocked", 7);
+            return;
+        }
+        if (!clipboard_set(s->d, line + 6)) {
+            record(STATUS, "clipboard-unavailable", 21);
+            return;
+        }
+        // Use the ordinary focus-checked shortcut path, including layout mapping.
+        enum { CTRL_LEFT = 37, CTRL_RIGHT = 105, KEY_V = 55 };
+        bool ctrl = keys[CTRL_LEFT] || keys[CTRL_RIGHT];
+        if (!ctrl)
+            key_event(s, CTRL_LEFT, true, 0);
+        key_event(s, KEY_V, true, 'v');
+        key_event(s, KEY_V, false, 0);
+        if (!ctrl)
+            key_event(s, CTRL_LEFT, false, 0);
+    } else if (sscanf(line, "resize %d %d", &a, &b) == 2 && s->win != s->root &&
+               a >= 64 && a <= 3840 && b >= 64 && b <= 2160) {
+        // The WM applies size hints. ConfigureNotify drives capture reinitialization.
+        XResizeWindow(s->d, s->win, a, b);
     } else if (sscanf(line, "text %u", &character) == 1 && character >= 32 &&
                character <= 0x10ffff) {
         for (int attempt = 0;; ++attempt) {
@@ -100,23 +146,7 @@ void handle_input(Source *s, const char *line) {
             nanosleep(&(struct timespec){0, delay * 1000000L}, NULL);
         }
     } else if (sscanf(line, "key %d %d %u", &a, &down, &character) >= 2 && a >= 8 && a <= 255) {
-        if (down && !focused(s)) {
-            release_inputs(s->d);
-            record(STATUS, "blocked", 7);
-            return;
-        }
-        if (!down) {
-            if (keys[a])
-                XTestFakeKeyEvent(s->d, keys[a], False, 0);
-            keys[a] = 0;
-        } else if (!keys[a]) {
-            if (character)
-                press_character(s->d, a, character, keys);
-            else {
-                XTestFakeKeyEvent(s->d, a, True, 0);
-                keys[a] = a;
-            }
-        }
+        key_event(s, a, down, character);
     } else if (sscanf(line, "ptr %d %d %d %d", &a, &b, &btn, &down) == 4 && a >= 0 && a < 65536 &&
                b >= 0 && b < 65536 && btn >= 0 && btn < 10) {
         int x = s->x + (a * s->width) / 65536;

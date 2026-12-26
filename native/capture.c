@@ -1,4 +1,6 @@
 #include "input.h"
+#include "clipboard.h"
+#include "timing.h"
 #include "cursor.h"
 #include "popups.h"
 #include "video.h"
@@ -34,12 +36,6 @@ static int on_error(Display *display, XErrorEvent *e) {
     (void)display;
     xerror = e->error_code;
     return 0;
-}
-
-static int64_t now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
 }
 
 // Use the window manager's top-level client list. Hex-encode untrusted X
@@ -237,14 +233,15 @@ static bool grab(Source *s, int fps, int limit, const char *codec) {
 }
 
 static bool commands(Source *s, int *pending, bool paused) {
-    static char buf[4096];
+    static char buf[2 * CLIPBOARD_LIMIT + 4096];
     static size_t used;
     ssize_t n = read(STDIN_FILENO, buf + used, sizeof(buf) - used);
     if (n <= 0)
         return false;
+    size_t previous = used;
     used += n;
     size_t start = 0;
-    for (size_t i = 0; i < used; ++i) {
+    for (size_t i = previous; i < used; ++i) {
         if (buf[i] != '\n')
             continue;
         buf[i] = 0;
@@ -260,7 +257,8 @@ static bool commands(Source *s, int *pending, bool paused) {
         start = i + 1;
     }
     used -= start;
-    memmove(buf, buf + start, used);
+    if (start)
+        memmove(buf, buf + start, used);
     return used < sizeof(buf);
 }
 
@@ -331,6 +329,7 @@ static int stream(Source *s, Atom output, int fps, int limit, const char *codec,
         while (XPending(d)) {
             XEvent e;
             XNextEvent(d, &e);
+            clipboard_event(d, &e);
             if (e.type == DestroyNotify && e.xdestroywindow.window == s->win)
                 return 0;
             if (!output && popups_event(s, &e))

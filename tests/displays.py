@@ -37,7 +37,7 @@ async def check():
             "./xshare", "--port", "18765", "--cert", cert, "--key", key, "--view-only",
             stdout=asyncio.subprocess.PIPE)
         try:
-            async with asyncio.timeout(15), aiohttp.ClientSession() as client:
+            async with aiohttp.ClientSession() as client:
                 await gateway.stdout.readline()
                 await gateway.stdout.readline()
                 base, token = (await gateway.stdout.readline()).decode().strip().split("/#")
@@ -88,9 +88,9 @@ async def check():
         finally:
             if gateway.returncode is None:
                 gateway.terminate()
-            await gateway.wait()
+            await gateway.communicate()
             root.destroy()
 
 
 if __name__ == "__main__":
-    asyncio.run(check())
+    asyncio.run(asyncio.wait_for(check(), 20))

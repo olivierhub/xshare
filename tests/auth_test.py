@@ -25,8 +25,12 @@ class LoginTest(unittest.IsolatedAsyncioTestCase):
         self.client = TestClient(TestServer(self.gateway.app()))
         self.addAsyncCleanup(self.client.close)
         await self.client.start_server()
-        self.verify = self.enterContext(patch.object(auth, "verify", return_value=True))
-        self.enterContext(patch.object(server, "sources", return_value={"m1": {"id": "m1"}}))
+        verify = patch.object(auth, "verify", return_value=True)
+        sources = patch.object(server, "sources", return_value={"m1": {"id": "m1"}})
+        self.verify = verify.start()
+        self.addCleanup(verify.stop)
+        sources.start()
+        self.addCleanup(sources.stop)
 
     async def login(self):
         response = await self.client.post("/api/login", data=PASSWORD, headers=LOGIN)

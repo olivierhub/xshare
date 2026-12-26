@@ -11,6 +11,15 @@ canvas.create_text(400, 235, fill="#ffffff", font=("Sans", 40), text="Violet can
 canvas.create_text(400, 300, fill="#ddd9ff", font=("Sans", 16), text="Click or type to change the color")
 root.bind("<Button-1>", lambda e: canvas.configure(bg="#00bc60"))
 root.bind("<KeyPress-a>", lambda e: canvas.configure(bg="#1080f0"))
+
+
+def copy(event):
+    root.clipboard_clear()
+    root.clipboard_append("Café\n☀")
+
+
+root.bind("<Control-c>", copy)
+root.bind("<Control-v>", lambda e: root.title(root.clipboard_get(type="UTF8_STRING")))
 cover = tk.Toplevel(root, class_="Notes")
 cover.title("Coral canvas")
 cover.geometry("900x600+55+55")

@@ -1,4 +1,5 @@
 #include "keyboard.h"
+#include "timing.h"
 #include "video.h"
 #include <X11/XKBlib.h>
 #include <X11/extensions/XInput2.h>
@@ -49,12 +50,6 @@ static int owner;
 // X11 clients translate queued keycodes against the map they read when they
 // process the event. Give them time to drain a burst before recycling a slot.
 static int64_t last_use[256];
-static int64_t now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
-}
-
 static int grace_ms(int k) {
     int64_t remaining = last_use[k] + 200 - now_ms();
     return remaining > 0 ? (int)remaining : 0;

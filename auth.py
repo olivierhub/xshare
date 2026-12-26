@@ -88,7 +88,7 @@ class PasswordLogin:
         try:
             if not await verify(password):
                 raise web.HTTPUnauthorized()
-        except (OSError, TimeoutError):
+        except (OSError, asyncio.TimeoutError):
             raise web.HTTPServiceUnavailable() from None
         finally:
             self.busy = False

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiohttp import WSMsgType, WSServerHandshakeError
 from aiohttp.test_utils import TestClient, TestServer
@@ -19,11 +19,42 @@ AUTH = {"Authorization": "Bearer " + TOKEN}
 
 
 class InputTest(unittest.TestCase):
+    def test_resize(self):
+        size = ["resize", 1200, 800]
+        self.assertEqual(server.input_command(size, window=True), "resize 1200 800")
+        self.assertIsNone(server.input_command(size))  # No monitor resizing.
+        for dimensions in [[False, 720], [64.5, 720], ["720", 720], [63, 720], [3841, 720],
+                           [720, 2161], [800, 0], [1200], [800, 600, "0x1234"]]:
+            self.assertIsNone(server.input_command(["resize", *dimensions], window=True))
+
     def test_committed_text(self):
         self.assertEqual(server.input_command(["text", "e\u0301^€"]), "text 233\ntext 94\ntext 8364")
         for value in (None, 42, False, [], "", "\n", "a\x00b", "a" * 65, "\ud800"):
             self.assertIsNone(server.input_command(["text", value]))
         self.assertIsNone(server.input_command(["text", "a", "b"]))
+
+
+class ControlsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_control_permissions(self):
+        text = "héllo\nresize 800 600\n☀"
+        events = ["copy", "paste " + text, '["resize",1200,800]']
+        for view_only, window, clipboard in [(True, True, False), (False, True, True),
+                                             (False, False, True), (False, True, False)]:
+            ws, proc = MagicMock(), MagicMock()
+            ws.send_str, proc.stdin.drain = AsyncMock(), AsyncMock()
+            messages = [*events, "control", *events, "paste a\0b", "watch", *events]
+            ws.__aiter__.return_value = [MagicMock(type=WSMsgType.TEXT, data=m) for m in messages]
+            await server.receive_controls(ws, proc, view_only, None, window, clipboard)
+            commands = [args[0][0] for args in proc.stdin.write.call_args_list]
+            expected = []
+            if not view_only:
+                expected.append(b"focus\n")
+                if clipboard:
+                    expected.extend([b"copy\n", f"paste {text.encode().hex()}\n".encode()])
+                if window:
+                    expected.append(b"resize 1200 800\n")
+                expected.append(b"release\n")
+            self.assertEqual(commands, expected)
 
 
 class SmokeTest(unittest.IsolatedAsyncioTestCase):
@@ -59,6 +90,17 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
         return ws
 
     async def test_access(self):
+        async with self.client.get("/manifest.webmanifest") as response:
+            self.assertEqual(response.content_type, "application/manifest+json")
+            manifest = await response.json(content_type=None)
+            self.assertEqual(manifest["start_url"], "/")
+            self.assertEqual(manifest["display"], "standalone")
+        for icon in manifest["icons"]:
+            async with self.client.get(icon["src"]) as response:
+                w, h = Image.open(io.BytesIO(await response.read())).size
+                self.assertEqual(icon["sizes"], f"{w}x{h}")
+        async with self.client.get("/sw.js") as response:
+            self.assertIn("javascript", response.content_type)
         for path in ["/api/sources", "/api/preview/" + self.window]:
             async with self.client.get(path) as response:
                 self.assertEqual(response.status, 401)
@@ -66,6 +108,8 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
             data = await response.json()
             self.assertEqual([x["id"] for x in data["items"]], [self.window])
             self.assertTrue(data["viewOnly"])
+            self.assertFalse(data["resize"])
+            self.assertFalse(data["clipboard"])
             self.assertTrue(data["clientLayout"])
             self.assertFalse(data["audio"])
             self.assertEqual(response.headers["Cache-Control"], "no-store")
@@ -103,9 +147,8 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
                 await ws.receive_bytes(timeout=3)
                 response = await client.post("/api/logout", headers=headers | {"Origin": origin})
                 self.assertEqual(response.status, 204)
-                async with asyncio.timeout(4):
-                    while (msg := await ws.receive()).type == WSMsgType.BINARY:
-                        pass
+                while (msg := await ws.receive(timeout=4)).type == WSMsgType.BINARY:
+                    pass
                 self.assertEqual(msg.data, 4001)
             self.assertEqual((await client.get("/api/sources", headers=headers)).status, 401)
 
@@ -130,6 +173,48 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(status, r"^skipped [1-9]\d*$")
         self.assertEqual((await ws.receive_bytes(timeout=2))[0], 131)
         await ws.close()
+
+    async def test_window_controls(self):
+        async with TestClient(TestServer(server.Gateway(TOKEN, self.window).app())) as client:
+            origin = str(client.make_url("/")).rstrip("/")
+            async with client.ws_connect("/stream", origin=origin) as ws:
+                await ws.send_json(dict(id=self.window, token=TOKEN, fps=30, height=720, jpeg=True))
+
+                async def frame():
+                    packet = await ws.receive_bytes(timeout=3)
+                    await ws.send_str("ack")
+                    return Image.open(io.BytesIO(packet[1:])).size
+
+                self.assertEqual(await frame(), (800, 500))
+                await ws.send_str("control")
+                await ws.send_json(["resize", 720, 460])
+                for _ in range(10):
+                    if await frame() == (720, 460):
+                        break
+                else:
+                    self.fail("Window did not resize")
+                await ws.send_str("copy")
+                for key, down in [("ControlLeft", True), ("KeyC", True),
+                                  ("KeyC", False), ("ControlLeft", False)]:
+                    await ws.send_json(["key", key, down])
+                for _ in range(10):
+                    packet = await ws.receive_bytes(timeout=3)
+                    if packet[0] == 6:
+                        self.assertEqual(packet[1:].decode(), "Café\n☀")
+                        break
+                    await ws.send_str("ack")
+                else:
+                    self.fail("Missing clipboard data")
+                # The fixture uses pasted text as its title. A second line that
+                # resembles a command must remain text in the native worker.
+                await ws.send_str("paste héllo\nresize 200 200")
+                for _ in range(30):
+                    item = (await server.sources())[self.window]
+                    if item["name"] == "héllo resize 200 200":
+                        break
+                    await asyncio.sleep(.05)
+                self.assertEqual(item["name"], "héllo resize 200 200")
+                self.assertEqual(item["width"], 720)
 
     async def test_release_over_cover(self):
         # If the window under a held button disappears, releasing the button

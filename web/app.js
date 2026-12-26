@@ -1,10 +1,13 @@
 "use strict";
-const $ = id => document.getElementById(id);
+// The live viewer can move between documents without restarting its stream.
+const elements = new Map(Array.from(document.querySelectorAll("[id]"), el => [el.id, el]));
+const $ = id => elements.get(id);
 let key = location.hash.slice(1) || sessionStorage.getItem("xshare") || "";
 history.replaceState(null, "", "/");
 let items = [], kind = "window", viewOnly = true, selected = null;
 let typedKeys = false, clientLayout = false, previousDisplay = null, chooser = null;
-let supportsAudio = false, supportsMetrics = false;
+let supportsAudio = false, supportsMetrics = false, supportsResize = false;
+let supportsClipboard = false;
 let previews, observer, toastTimer, loading = 0;
 let pam = false;
 const screenCanvas = $("screen");
@@ -12,10 +15,29 @@ const cursorCanvas = $("cursor");
 const clientText = $("client-text");
 const context = screenCanvas.getContext("2d", {alpha: false});
 
+if ("serviceWorker" in navigator)
+  navigator.serviceWorker.register("/sw.js").catch(() => console.warn("Xshare installation unavailable"));
+window.addEventListener("beforeinstallprompt", event => {
+  event.preventDefault();
+  $("install").hidden = false;
+  $("install").onclick = async () => {
+    $("install").hidden = true;
+    try { await event.prompt(); }
+    catch { notice("Use your browser’s menu to install Xshare."); }
+  };
+});
+window.addEventListener("appinstalled", () => $("install").hidden = true);
+
 function page(name) {
+  if (name !== "viewer") attachViewer();
+  (name === "viewer" ? viewer : document.body).append($("notice"));
   $("mast").hidden = name === "viewer";
   for (const id of ["login", "picker", "viewer"]) $(id).hidden = id !== name;
   document.title = name === "viewer" ? selected.app + " · Xshare" : "Xshare";
+  if (name === "viewer") {
+    if (detached) detached.document.title = $("detached-name").textContent = selected.name;
+    compactMode();
+  }
 }
 
 function notice(text) {
@@ -83,6 +105,8 @@ async function refresh(activate = null) {
     viewOnly = data.viewOnly;
     supportsAudio = data.audio === true && "AudioDecoder" in window && "AudioContext" in window;
     supportsMetrics = data.metrics === true;
+    supportsResize = data.resize === true;
+    supportsClipboard = data.clipboard === true && !!navigator.clipboard?.writeText;
     typedKeys = data.typedKeys === true;
     clientLayout = data.clientLayout === true;
     $("keyboard").options[0].text = clientLayout ? "Client layout" : "Typed keys";
@@ -256,8 +280,11 @@ function setControl(value) {
   $("control").setAttribute("aria-pressed", active);
   $("keyboard").hidden = !active || !typedKeys;
   $("cursor-controls").hidden = !active;
+  $("resize").hidden = !active || !supportsResize || selected.kind !== "window";
+  if (!active) setResize(false);
   $("mode").textContent = active ? "Control on" : "View only";
   screenCanvas.classList.toggle("active", active);
+  setClipboard(false);
   if (active) focusKeyboard();
   else {
     clientText.disabled = true;
@@ -290,6 +317,8 @@ function message(text, retry = "") {
   $("stats").textContent = "";
   $("hud").hidden = true;
   $("sound").disabled = true;
+  $("detach").disabled = !detached;
+  if (retry) revealBars();
 }
 function cleanup() {
   if (!session) return;
@@ -298,18 +327,67 @@ function cleanup() {
   const old = session;
   session = null;
   clearInterval(old.timer);
-  cancelAnimationFrame(old.repaint);
+  old.paintWindow?.cancelAnimationFrame(old.repaint);
   if (old.decoder && old.decoder.state !== "closed") old.decoder.close();
   old.ws.close();
 }
+// Measure the stage, never the canvas. A new frame or a protruding menu must
+// not trigger another host resize. The encoder needs even source dimensions.
+function stagePixels() {
+  const stage = $("stage"), ratio = stage.ownerDocument.defaultView.devicePixelRatio;
+  const rect = stage.getBoundingClientRect();
+  return {ratio, width: Math.round(rect.width * ratio),
+    height: Math.round(rect.bottom * ratio) - Math.round(rect.top * ratio)};
+}
+
+let resizeTimer, resizing = false;
+function setResize(enabled) {
+  if (resizing === enabled) return;
+  resizing = enabled;
+  $("resize").setAttribute("aria-pressed", enabled);
+  $("resize").querySelector("span").textContent = "";
+  stageChanged();
+}
+$("resize").onclick = () => {
+  if (!controlling()) return;
+  setResize(!resizing);
+  focusKeyboard();
+};
+
+function stageChanged() {
+  fit();
+  clearTimeout(resizeTimer);
+  if (!resizing) return;
+  resizeTimer = setTimeout(() => {
+    if (!resizing || !controlling()) return;
+    const {width, height} = stagePixels();
+    const limit = +$("quality").value;
+    // Avoid downsampling on the host as well as scaling again in the browser.
+    const scale = Math.min(1, limit / height, limit * 16 / (9 * width));
+    const w = Math.floor(width * scale / 2) * 2, h = Math.floor(height * scale / 2) * 2;
+    if (w >= 64 && h >= 64) send(JSON.stringify(["resize", w, h]));
+  }, 200);
+}
+
 function fit() {
-  const scale = Math.min($("stage").clientWidth / screenCanvas.width,
-                         $("stage").clientHeight / screenCanvas.height);
-  $("surface").style.width = screenCanvas.width * scale + "px";
-  $("surface").style.height = screenCanvas.height * scale + "px";
+  if (screenCanvas.hidden) return;
+  const {width, height, ratio} = stagePixels();
+  const w = screenCanvas.width, h = screenCanvas.height;
+  // Leave the odd spare device pixel at the edge instead of resampling text.
+  const exact = resizing && w === (width & ~1) && h === (height & ~1);
+  const scale = exact ? 1 : Math.min(width / w, height / h);
+  const style = $("surface").style;
+  style.width = w * scale / ratio + "px";
+  style.height = h * scale / ratio + "px";
+  style.left = style.top = exact ? "0" : "";
+  if (resizing) $("resize").querySelector("span").textContent = exact ? "1:1" : "Scaled";
   if (session?.pointer) renderCursor(session);
 }
-new ResizeObserver(fit).observe($("stage"));
+const stageObserver = new ResizeObserver(stageChanged);
+stageObserver.observe($("stage"), {box: "devicePixelContentBoxSize" in ResizeObserverEntry.prototype ?
+  "device-pixel-content-box" : "content-box"});
+// Zoom can change CSS dimensions without changing the device pixel count.
+window.addEventListener("resize", fit);
 
 // In Auto only the image comes from X11. Keep its original pixel size and
 // move the hotspot with the browser pointer, without a network round trip.
@@ -411,6 +489,7 @@ function paint(s, frame) {
         $("surface").hidden = false;
         $("message").hidden = true;
         $("control").disabled = viewOnly;
+        $("detach").disabled = false;
         $("sound").disabled = !supportsAudio;
         $("hud").hidden = $("hud-btn").getAttribute("aria-pressed") !== "true";
         $("apps-btn").disabled = false;
@@ -419,7 +498,10 @@ function paint(s, frame) {
       context.drawImage(frame, 0, 0);
       // Multiple canvas draws before one browser paint replace earlier frames.
       if (s.repaint) s.replaced++;
-      else s.repaint = requestAnimationFrame(() => { s.repaint = 0; s.frames++; });
+      else {
+        s.paintWindow = screenCanvas.ownerDocument.defaultView;
+        s.repaint = s.paintWindow.requestAnimationFrame(() => { s.repaint = 0; s.frames++; });
+      }
     }
     send("ack");
   } finally { frame.close(); }
@@ -641,9 +723,11 @@ function connect(jpeg = !("VideoDecoder" in window)) {
       s.bytes += bytes.byteLength;
       if (bytes[0] === 4) updateCursor(s, event.data);
       else if (bytes[0] === 5) playAudio(s, event.data);
+      else if (bytes[0] === 6) receiveClipboard(bytes.subarray(1));
       else decode(s, bytes);
     }
     else if (event.data.startsWith("skipped ")) s.skipped = Number(event.data.slice(8));
+    else if (event.data === "clipboard-unavailable") notice("Clipboard unavailable. Use plain text up to 64 KiB.");
     else if (event.data === "audio-unavailable") stopSound(s, "Cannot capture playback for this source.");
     else if (event.data.startsWith("audio-") && s.sound) soundButton(true, event.data === "audio-waiting");
     else if (event.data === "paused") {
@@ -653,6 +737,7 @@ function connect(jpeg = !("VideoDecoder" in window)) {
       message("This window is minimized or on another workspace.", viewOnly ? "" : "Show on desktop");
     } else if (event.data === "blocked") {
       setControl(false);
+      revealBars();
       notice("Input paused. Enable Control to bring this window forward.");
     } else if (event.data === "unmapped") {
       notice("The desktop couldn't enter this character.");
@@ -711,6 +796,86 @@ $("fullscreen").onclick = async () => {
     await $("viewer").requestFullscreen();
     if (controlling()) focusKeyboard();
   } catch { notice("Full screen is unavailable."); }
+};
+
+// Keep one decoder, WebSocket and keyboard state. The browser owns the frame
+// of the floating window. Neither the URL nor the new document needs a key.
+let detached = null, barTimer;
+const viewer = $("viewer");
+function revealBars() {
+  clearTimeout(barTimer);
+  viewer.classList.add("reveal");
+  barTimer = setTimeout(() => viewer.classList.remove("reveal"), 2300);
+}
+function compactMode() {
+  const compact = !!detached || matchMedia("(display-mode: standalone)").matches;
+  viewer.classList.toggle("compact", compact);
+  $("fullscreen").hidden = !!detached;
+  $("detach").title = detached ? "Bring back to Xshare" : "Detach to a separate window";
+  $("detach").setAttribute("aria-label", detached ? "Reattach" : "Detach");
+  $("detach").querySelector("use").setAttribute("href", detached ? "#back" : "#detach-icon");
+  if (compact) revealBars();
+}
+viewer.addEventListener("pointermove", event => {
+  if (!viewer.classList.contains("compact") || event.buttons) return;
+  if (event.clientY < 12 && Math.abs(event.clientX - viewer.clientWidth / 2) < 100) revealBars();
+});
+viewer.addEventListener("touchstart", event => {
+  if (viewer.classList.contains("compact") && event.touches.length === 2) revealBars();
+});
+
+function moveViewer(doc) {
+  releaseInputs();
+  if (session?.repaint) {
+    session.paintWindow.cancelAnimationFrame(session.repaint);
+    session.repaint = 0;
+  }
+  doc.body.append(viewer);
+  compactMode();
+  stageChanged();
+  if (controlling()) focusKeyboard();
+}
+function attachViewer() {
+  if (!detached) return;
+  const win = detached;
+  detached = null;
+  $("detached").hidden = true;
+  moveViewer(document);
+  win.close();
+}
+$("return").onclick = attachViewer;
+$("detach").onclick = async () => {
+  if (detached) return attachViewer();
+  const current = session;
+  const size = {width: $("surface").clientWidth, height: $("surface").clientHeight};
+  let win;
+  try {
+    if (window.documentPictureInPicture) {
+      win = await window.documentPictureInPicture.requestWindow(size);
+    } else {
+      win = window.open("", "_blank", `popup,width=${size.width},height=${size.height}`);
+      if (!win) throw new Error();
+      win.opener = null;
+      win.sessionStorage.removeItem("xshare");
+    }
+    if (current !== session || detached) return win.close();
+    closeChooser();
+    win.document.head.append(document.querySelector('link[rel="stylesheet"]').cloneNode());
+    win.document.body.append(document.querySelector(".symbols").cloneNode(true));
+    win.document.title = $("detached-name").textContent = selected.name;
+    win.addEventListener("pagehide", () => {
+      if (win === detached) attachViewer();
+    }, {once:true});
+    win.addEventListener("blur", releaseInputs);
+    win.addEventListener("resize", fit);
+    detached = win;
+    $("detached").hidden = false;
+    moveViewer(win.document);
+  } catch {
+    if (detached === win) attachViewer();
+    else win?.close();
+    notice("Could not detach. Allow pop-ups or use full screen.");
+  }
 };
 
 // Display switcher. Keep the stream live while browsing and never send a
@@ -807,7 +972,7 @@ $("pick-btn").onclick = () => {
   $("cancel-pick").focus({preventScroll: true});
 };
 $("cancel-pick").onclick = closeChooser;
-document.addEventListener("keydown", event => {
+viewer.addEventListener("keydown", event => {
   if (chooser && event.key === "Escape") {
     event.preventDefault();
     closeChooser();
@@ -881,6 +1046,7 @@ function resetKeyboard() {
   clientText.value = "";
 }
 function releaseInputs() {
+  copyingUntil = 0;
   resetKeyboard();
   send("release");
 }
@@ -894,7 +1060,7 @@ function forwardModifiers() {
 function commitText(text) {
   clientText.value = "";
   deadKey = false;
-  if (!text || !controlling() || document.activeElement !== clientText) return;
+  if (!text || !controlling() || clientText.ownerDocument.activeElement !== clientText) return;
   for (const code of modifiers) {
     if (forwarded.delete(code)) send(JSON.stringify(["key", code, false]));
   }
@@ -911,7 +1077,42 @@ clientText.oncompositionend = event => {
   lastComposition = event.data;
   commitText(event.data);
 };
-clientText.onpaste = clientText.ondrop = event => event.preventDefault();
+// Chrome supplies the paste payload in the trusted paste event. No polling
+// or background read permission is needed for either direction.
+const clipboardLimit = 64 * 1024;
+let sharingClipboard = false, copyingUntil = 0;
+function setClipboard(on) {
+  const available = supportsClipboard && controlling() && clientLayout && $("keyboard").value === "typed";
+  sharingClipboard = available && on;
+  copyingUntil = 0;
+  $("clipboard").hidden = !available;
+  $("clipboard").setAttribute("aria-pressed", sharingClipboard);
+}
+$("clipboard").onclick = () => {
+  setClipboard(!sharingClipboard);
+  if (sharingClipboard) notice("Text clipboard on. Use Ctrl+C, Ctrl+X and Ctrl+V.");
+  focusKeyboard();
+};
+async function receiveClipboard(bytes) {
+  const doc = clientText.ownerDocument;
+  if (!sharingClipboard || !controlling() || performance.now() > copyingUntil ||
+      doc.activeElement !== clientText || !doc.hasFocus()) return;
+  copyingUntil = 0;
+  try {
+    const text = new TextDecoder("utf-8", {fatal:true}).decode(bytes);
+    await doc.defaultView.navigator.clipboard.writeText(text);
+  } catch { notice("Could not copy text. Check clipboard access in your browser."); }
+}
+clientText.ondrop = event => event.preventDefault();
+clientText.onpaste = event => {
+  event.preventDefault();
+  if (!sharingClipboard || !controlling() || !event.isTrusted) return;
+  const text = event.clipboardData.getData("text/plain");
+  if (!text || text.includes("\0") || new TextEncoder().encode(text).length > clipboardLimit)
+    return notice("Paste plain text up to 64 KiB.");
+  copyingUntil = 0;
+  send("paste " + text);
+};
 clientText.oninput = event => {
   if (composing || event.isComposing) return;
   const text = event.data ?? clientText.value;
@@ -933,6 +1134,15 @@ clientText.onkeydown = event => {
   const printable = [...key].length === 1;
   const altGr = event.getModifierState("AltGraph") ||
     (event.ctrlKey && event.altKey && modifiers.has("AltRight"));
+  if (sharingClipboard && event.ctrlKey && !event.altKey && !event.metaKey &&
+      !event.shiftKey && !altGr && !deadKey) {
+    const shortcut = key.toLowerCase();
+    if (shortcut === "v") return; // Let Chrome deliver the paste event.
+    if (!event.repeat && (shortcut === "c" || shortcut === "x")) {
+      copyingUntil = performance.now() + 2500;
+      send("copy");
+    }
+  }
   if (printable && (deadKey || (!event.ctrlKey && !event.altKey && !event.metaKey))) return;
   event.preventDefault();
   if (printable && altGr) return commitText(key);
@@ -966,6 +1176,7 @@ screenCanvas.onkeydown = screenCanvas.onkeyup = event => {
 };
 $("keyboard").onchange = () => {
   releaseInputs();
+  setClipboard(false);
   if (controlling()) focusKeyboard();
 };
 clientText.onblur = screenCanvas.onblur = releaseInputs;
@@ -973,7 +1184,10 @@ screenCanvas.onpointercancel = window.onblur = () => {
   leaveSurface();
   releaseInputs();
 };
-window.onpagehide = cleanup;
+window.onpagehide = () => {
+  cleanup();
+  if (detached) detached.close();
+};
 
 async function start() {
   if (location.protocol === "https:") {

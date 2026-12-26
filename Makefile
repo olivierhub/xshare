@@ -5,6 +5,7 @@ NAME := xshare-$(VERSION)
 SOURCE := dist/$(NAME).tgz
 LIBEXEC := $(DESTDIR)/usr/libexec/xshare
 DOC := $(DESTDIR)/usr/share/doc/xshare
+WEB := web/index.html web/app.js web/mark.svg web/style.css web/manifest.webmanifest web/sw.js web/icon-192.png web/icon-512.png
 
 xshare-capture: $(wildcard native/*.c native/*.h)
 	$(CC) -std=c11 -D_POSIX_C_SOURCE=200809L $(CPPFLAGS) $(CFLAGS) -Wall -Wextra $(shell pkg-config --cflags $(PKGS)) native/*.c -o $@ $(LDFLAGS) $(shell pkg-config --libs $(PKGS))
@@ -28,7 +29,7 @@ ifdef PAM_PROFILE
 	install -m755 -t $(LIBEXEC) xshare-pam
 	install -Dm644 packaging/pam.$(PAM_PROFILE) $(DESTDIR)/etc/pam.d/xshare
 endif
-	install -Dm644 -t $(LIBEXEC)/web web/index.html web/app.js web/mark.svg web/style.css
+	install -Dm644 -t $(LIBEXEC)/web $(WEB)
 	install -Dm644 -t $(DESTDIR)/usr/lib/systemd/user packaging/xshare.service
 	install -Dm644 -t $(DOC) README.md
 	install -Dm644 -t $(DESTDIR)/usr/share/xshare packaging/config.toml packaging/xshare.desktop
@@ -39,7 +40,7 @@ dist:
 	mkdir -p dist
 	tar --sort=name --owner=0 --group=0 --numeric-owner --transform='s,^,$(NAME)/,' \
 	    -czf $(SOURCE) Makefile README.md xshare audio.py auth.py server.py settings.py \
-	    native/*.c native/*.h web/*.html web/*.css web/*.js web/*.svg docs/*.md \
+	    native/*.c native/*.h $(WEB) docs/*.md \
 	    tests/*.py tests/*.sh tests/*.cjs debian/control debian/changelog debian/rules \
 	    packaging/xshare packaging/start-session packaging/xshare.caddyfile packaging/xshare.desktop \
 	    packaging/xshare-pam.c packaging/pam.fedora packaging/pam.debian \

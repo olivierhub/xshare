@@ -3,7 +3,10 @@ import argparse
 import ipaddress
 import os
 from pathlib import Path
-import tomllib
+try:
+    import tomllib
+except ImportError:  # Python 3.10 (Ubuntu 22.04)
+    import tomli as tomllib
 
 from yarl import URL
 
@@ -34,7 +37,7 @@ def read_config(path):
     fields = {
         "server": {"bind": str, "port": int, "cert": str, "key": str, "proxy_origins": list,
                    "pam_origin": str},
-        "stream": {"allow_control": bool, "audio": bool, "software": bool,
+        "stream": {"allow_control": bool, "audio": bool, "clipboard": bool, "software": bool,
                    "window": str, "fps": int, "height": int},
     }
     for section, table in data.items():
@@ -47,6 +50,7 @@ def read_config(path):
     stream = data.get("stream", {})
     options["view_only"] = not stream.pop("allow_control", True)
     options["no_audio"] = not stream.pop("audio", True)
+    options["no_clipboard"] = not stream.pop("clipboard", True)
     options.update(stream)
     for name in ("cert", "key"):
         if name in options:
@@ -67,6 +71,7 @@ def parse_args(argv=None):
     parser.add_argument("--view-only", action="store_true", help="Disable input and window activation")
     parser.add_argument("--software", action="store_true", help="Skip hardware encoding")
     parser.add_argument("--no-audio", action="store_true", help="Disable host playback streaming")
+    parser.add_argument("--no-clipboard", action="store_true", help="Disable text clipboard transfers")
     parser.add_argument("--bind", type=ipaddress.IPv4Address, default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--cert", help="TLS certificate chain (PEM)")
