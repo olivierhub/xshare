@@ -1,17 +1,21 @@
 // One short-lived helper for one explicitly shared browser device.
-// All callbacks run on this process's main loop. No files or host inputs.
+// All callbacks run on this process's main loop. No recording or host inputs.
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <libswscale/swscale.h>
+#include <linux/videodev2.h>
 #include <opus/opus.h>
 #include <pipewire/pipewire.h>
+#include <signal.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/param/video/format-utils.h>
 #include <stdio.h>
+#include <sys/ioctl.h>
 #include <turbojpeg.h>
 #include <unistd.h>
 
-enum { WIDTH = 640, HEIGHT = 480,
+enum { WIDTH = 640, HEIGHT = 480, FPS = 15,
        RATE = 48000, AUDIO_SAMPLES = RATE / 5, MAX_PACKET = 256 * 1024 };
 
 struct output {
@@ -30,6 +34,93 @@ static tjhandle jpeg;
 static struct SwsContext *convert;
 static uint8_t bgra[WIDTH * HEIGHT * 4], yuy2[WIDTH * HEIGHT * 2];
 
+// v4l2loopback can grant exclusive capture to a single reader per card.
+enum { MAX_LOOPBACKS = 2 };
+static int loopbacks[MAX_LOOPBACKS], n_loopbacks;
+
+static int open_loopback(unsigned number, const char *label) {
+    char path[32];
+    snprintf(path, sizeof(path), "/dev/video%u", number);
+    int fd = open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return -1;
+
+    struct v4l2_capability cap = {0};
+    struct v4l2_format fmt = {.type = V4L2_BUF_TYPE_VIDEO_OUTPUT, .fmt.pix = {
+        .width = WIDTH, .height = HEIGHT, .pixelformat = V4L2_PIX_FMT_YUYV,
+        .field = V4L2_FIELD_NONE, .bytesperline = WIDTH * 2, .sizeimage = sizeof(yuy2),
+        .colorspace = V4L2_COLORSPACE_SMPTE170M}};
+    struct v4l2_streamparm rate = {.type = V4L2_BUF_TYPE_VIDEO_OUTPUT,
+        .parm.output.timeperframe = {1, FPS}};
+    if (ioctl(fd, VIDIOC_QUERYCAP, &cap) < 0 ||
+        strcmp((char *)cap.driver, "v4l2 loopback") || strcmp((char *)cap.card, label) ||
+        !(cap.device_caps & V4L2_CAP_VIDEO_OUTPUT) ||
+        ioctl(fd, VIDIOC_S_FMT, &fmt) < 0 || fmt.fmt.pix.pixelformat != V4L2_PIX_FMT_YUYV ||
+        fmt.fmt.pix.width != WIDTH || fmt.fmt.pix.height != HEIGHT ||
+        fmt.fmt.pix.bytesperline != WIDTH * 2 || fmt.fmt.pix.sizeimage != sizeof(yuy2) ||
+        ioctl(fd, VIDIOC_S_PARM, &rate) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+// Only open dedicated virtual cards. Device numbers can change at boot.
+#define VIRTUAL_VIDEO "/sys/devices/virtual/video4linux/video"
+static void find_loopbacks(void) {
+    const char *enabled = getenv("XSHARE_V4L2");
+    if (enabled && !strcmp(enabled, "0"))
+        return;
+    glob_t names = {0};
+    if (glob(VIRTUAL_VIDEO "[0-9]*/name", 0, NULL, &names)) {
+        globfree(&names);
+        return;
+    }
+    for (size_t i = 0; i < names.gl_pathc && n_loopbacks < MAX_LOOPBACKS; ++i) {
+        char label[64] = {0};
+        unsigned number;
+        FILE *file = fopen(names.gl_pathv[i], "r");
+        if (!file)
+            continue;
+        if (fgets(label, sizeof(label), file))
+            label[strcspn(label, "\n")] = 0;
+        fclose(file);
+        if ((strcmp(label, "Xshare V4L2") && strcmp(label, "Xshare V4L2 (2)")) ||
+            sscanf(names.gl_pathv[i], VIRTUAL_VIDEO "%u", &number) != 1)
+            continue;
+        int fd = open_loopback(number, label);
+        if (fd >= 0)
+            loopbacks[n_loopbacks++] = fd;
+    }
+    globfree(&names);
+}
+
+static void write_loopbacks(void) {
+    for (int i = n_loopbacks - 1; i >= 0; --i) {
+        ssize_t n = write(loopbacks[i], yuy2, sizeof(yuy2));
+        if (n == sizeof(yuy2) || (n < 0 && (errno == EAGAIN || errno == EINTR)))
+            continue;
+        // A failed output must not interrupt any of the other streams.
+        close(loopbacks[i]);
+        loopbacks[i] = loopbacks[--n_loopbacks];
+    }
+}
+
+static void blank_loopbacks(void) {
+    // Limited-range black in YUYV. Also starts capture before announcing readiness.
+    for (size_t i = 0; i < sizeof(yuy2); i += 2) {
+        yuy2[i] = 16;
+        yuy2[i + 1] = 128;
+    }
+    write_loopbacks();
+}
+
+static void stop(void *data, int signal) {
+    (void)data;
+    (void)signal;
+    pw_main_loop_quit(loop);
+}
+
 static void state_changed(void *data, enum pw_stream_state old, enum pw_stream_state state,
                           const char *error) {
     struct output *output = data;
@@ -43,7 +134,7 @@ static void state_changed(void *data, enum pw_stream_state old, enum pw_stream_s
     } else if (!ready && primary.state >= PW_STREAM_STATE_PAUSED &&
                (!camera || production.state >= PW_STREAM_STATE_PAUSED)) {
         ready = true;
-        puts("ready");
+        puts(n_loopbacks ? "ready-v4l2" : "ready");
         fflush(stdout);
     }
 }
@@ -112,7 +203,7 @@ static void process(void *data) {
 static bool packet(const unsigned char *bytes, size_t size) {
     bool active = primary.state == PW_STREAM_STATE_STREAMING;
     bool video = production.state == PW_STREAM_STATE_STREAMING;
-    if (!active && !video)
+    if (!active && !video && !n_loopbacks)
         return true;
     if (!camera) {
         int16_t pcm[5760]; // Opus packets can contain up to 120 ms.
@@ -131,14 +222,16 @@ static bool packet(const unsigned char *bytes, size_t size) {
         w != WIDTH || h != HEIGHT ||
         tjDecompress2(jpeg, bytes, size, bgra, WIDTH, 0, HEIGHT, TJPF_BGRA, TJFLAG_FASTDCT))
         return false;
-    // Both streams use this JPEG decode. Only the webcam needs YUY2.
-    if (active && primary.stride == WIDTH * 2) {
+    // All outputs share one JPEG decode and at most one YUY2 conversion.
+    if (n_loopbacks || (active && primary.stride == WIDTH * 2)) {
         const uint8_t *src[] = {bgra};
         uint8_t *dst[] = {yuy2};
-        int src_stride[] = {WIDTH * 4}, dst_stride[] = {primary.stride};
+        int src_stride[] = {WIDTH * 4}, dst_stride[] = {WIDTH * 2};
         if (sws_scale(convert, src, src_stride, 0, HEIGHT, dst, dst_stride) != HEIGHT)
             return false;
     }
+    if (n_loopbacks)
+        write_loopbacks();
     if (active)
         pw_stream_trigger_process(primary.stream);
     if (video)
@@ -209,10 +302,10 @@ int main(int argc, char **argv) {
         jpeg = tjInitDecompress();
         convert = sws_getContext(WIDTH, HEIGHT, AV_PIX_FMT_BGRA, WIDTH, HEIGHT,
                                  AV_PIX_FMT_YUYV422, SWS_FAST_BILINEAR, NULL, NULL, NULL);
-        if (!jpeg || !convert)
+        if (!jpeg || !convert || !pw_loop_add_signal(events, SIGTERM, stop, NULL))
             return 1;
         struct spa_video_info_raw info = SPA_VIDEO_INFO_RAW_INIT(
-            .format = SPA_VIDEO_FORMAT_YUY2, .size = {WIDTH, HEIGHT}, .framerate = {15, 1});
+            .format = SPA_VIDEO_FORMAT_YUY2, .size = {WIDTH, HEIGHT}, .framerate = {FPS, 1});
         const struct spa_pod *webcam[2];
         webcam[0] = spa_format_video_raw_build(&b, SPA_PARAM_EnumFormat, &info);
         info.format = SPA_VIDEO_FORMAT_BGRA;
@@ -236,7 +329,17 @@ int main(int argc, char **argv) {
     if (fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) < 0 ||
         !pw_loop_add_io(events, STDIN_FILENO, SPA_IO_IN | SPA_IO_HUP | SPA_IO_ERR, false, input, NULL))
         return 1;
+    if (camera)
+        find_loopbacks();
+    if (n_loopbacks)
+        blank_loopbacks();
     pw_main_loop_run(loop);
+    if (n_loopbacks) {
+        // Leave connected readers with black instead of the last camera image.
+        blank_loopbacks();
+        while (n_loopbacks)
+            close(loopbacks[--n_loopbacks]);
+    }
     if (production.stream)
         pw_stream_destroy(production.stream);
     pw_stream_destroy(primary.stream);

@@ -1,4 +1,4 @@
-"""One private pipe per browser input, published on the host's PipeWire graph."""
+"""One private pipe per browser input, published to PipeWire and optional V4L2 outputs."""
 import asyncio
 import os
 from pathlib import Path
@@ -29,9 +29,10 @@ class Device:
             proc = await asyncio.create_subprocess_exec(
                 HELPER, self.name, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL)
-            if await asyncio.wait_for(proc.stdout.readline(), 4) == b"ready\n":
+            status = await asyncio.wait_for(proc.stdout.readline(), 4)
+            if status in (b"ready\n", b"ready-v4l2\n"):
                 self.pipe = proc.stdin
-                await self.ws.send_str(self.name + "-ready")
+                await self.ws.send_str(self.name + "-" + status.decode().strip())
                 await proc.wait()
         except (OSError, asyncio.TimeoutError):
             pass

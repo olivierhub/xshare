@@ -1,10 +1,27 @@
 // Run only via tests/audio.sh devices. Never access a physical device.
 const { chromium } = require("playwright");
 const { execFileSync, execFile } = require("node:child_process");
+const fs = require("node:fs");
 const { promisify } = require("node:util");
 const assert = require("node:assert/strict");
 const read = promisify(execFile);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+function testCards() {
+  if (process.env.XSHARE_TEST_V4L2 !== "1") return [];
+  const root = "/sys/devices/virtual/video4linux";
+  const entries = fs.readdirSync(root).filter(n => /^video\d+$/.test(n));
+  return ["Xshare V4L2", "Xshare V4L2 (2)"].map(label => {
+    const entry = entries.find(n => fs.readFileSync(root+"/"+n+"/name", "utf8").trim() === label);
+    assert(entry, "Missing test card " + label);
+    const path = "/dev/" + entry;
+    assert.match(execFileSync("v4l2-ctl", ["-d", path, "-D"], {encoding:"utf8"}), /v4l2 loopback/);
+    return {path, state:() => fs.readFileSync(root+"/"+entry+"/state", "utf8").trim()};
+  });
+}
+const cards = testCards();
+function checkCards(state) {
+  for (const card of cards) assert.equal(card.state(), state, card.path);
+}
 function sources() {
   return JSON.parse(execFileSync("pw-dump")).filter(n => n.type === "PipeWire:Interface:Node")
     .map(n => n.info.props).filter(p => p["node.name"]?.startsWith("xshare."));
@@ -50,6 +67,7 @@ async function expectNodes(...names) {
     assert(await page.isHidden("#camera"));
     await page.click("#control");
     await expectNodes();
+    checkCards("output");
     await page.evaluate(() => {
       const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
       window.tracks = [];
@@ -67,9 +85,13 @@ async function expectNodes(...names) {
     await start("camera");
     await expectNodes("camera", "microphone", "video");
     checkCamera();
+    checkCards("capture");
+    assert.match(await page.textContent("#notice"), cards.length ? /Xshare V4L2/ : /Xshare Camera/);
     const options = {encoding:"buffer", timeout:8000, maxBuffer:16*1024*1024};
     async function frames(node, format) {
-      const {stdout} = await read("gst-launch-1.0", ["-q", "pipewiresrc", "target-object=xshare."+node,
+      const source = node.startsWith("/dev/") ? ["v4l2src", "device="+node] :
+        ["pipewiresrc", "target-object=xshare."+node];
+      const {stdout} = await read("gst-launch-1.0", ["-q", ...source,
         "num-buffers=12", "!", "video/x-raw,format="+format+",width=640,height=480",
         "!", "fdsink", "fd=1"], options);
       const size = 640*480*(format === "YUY2" ? 2 : 4);
@@ -78,7 +100,8 @@ async function expectNodes(...names) {
     }
     const [audio] = await Promise.all([
       read("sh", ["-c", "parec --device=xshare.microphone --raw --rate=48000 --channels=1 --format=s16le | head -c 192000"], options),
-      frames("camera", "YUY2"), frames("video", "BGRA")
+      frames("camera", "YUY2"), frames("video", "BGRA"),
+      ...cards.map(card => frames(card.path, "YUY2"))
     ]);
     const pcm = new Int16Array(audio.stdout.buffer, audio.stdout.byteOffset, audio.stdout.length/2);
     assert.equal(pcm.length, 96000);
@@ -87,16 +110,18 @@ async function expectNodes(...names) {
     console.log("Chrome microphone and simultaneous webcam and production outputs OK");
     await page.click("#camera");
     await expectNodes("microphone");
+    checkCards("output");
     const [pip] = await Promise.all([page.context().waitForEvent("page"), page.click("#detach")]);
     pip.setDefaultTimeout(7500);
     await pip.click("#toolbar-tab.sharing");
     await start("camera", pip);
     await expectNodes("camera", "microphone", "video");
     checkCamera();
-    await frames("video", "BGRA");
+    await Promise.all([frames("video", "BGRA"), ...cards.map(card => frames(card.path, "YUY2"))]);
     await pip.click("#control");
     assert(!await pip.locator("#toolbar-tab.sharing").count());
     await expectNodes();
+    checkCards("output");
     assert(await page.evaluate(() => tracks.length === 3 && tracks.every(t => t.readyState === "ended")));
     await page.click("#return");
     // Permission may arrive after the user cancels or changes sources.
@@ -141,6 +166,8 @@ async function expectNodes(...names) {
     await expectNodes("camera", "microphone", "video");
     await page.evaluate(() => session.ws.close());
     await expectNodes();
+    checkCards("output");
+    if (cards.length) console.log("Both V4L2 outputs, restart and cleanup OK");
     await page.waitForFunction(() => tracks.every(t => t.readyState === "ended"));
     console.log("Independent controls, permission denial, source switch and disconnect cleanup OK");
   } catch (e) {

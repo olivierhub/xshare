@@ -27,7 +27,7 @@ Open the private link printed in the terminal. The launcher builds the native he
 - With **Control** on, use the **Cursor** menu in the top toolbar to change how the pointer appears. The setting applies immediately.
 - Use **HUD** to overlay live stream statistics, including in full screen. Click it again to hide the overlay.
 - Click **App sound** to hear the selected application, or **Desktop sound** while sharing a monitor. Sound starts off. Click the button again to stop listening.
-- For calls, turn on **Control**, then click the [microphone or camera](#client-microphone-and-camera) in the top toolbar. Choose **Xshare Microphone** or **Xshare Camera** in the host app.
+- For calls, turn on **Control**, then click the [microphone or camera](#client-microphone-and-camera) in the top toolbar. Choose **Xshare Microphone** and **Xshare V4L2** or **Xshare Camera** in the host app.
 - Choose a maximum resolution and frame rate. The default is 1080p at up to 30 fps. Changing either restarts capture in view-only mode. The stream preserves aspect ratio, so portrait and ultrawide sources may use fewer pixels. Static sources can show 0 fps while connected.
 - Use **Sources** to switch, or **Esc** to leave full screen (hold it when keys are locked). Disconnect in the picker to forget the key in this browser tab.
 
@@ -67,7 +67,7 @@ Xshare listens for a new X11 clipboard selection briefly after a copy or cut. Th
 
 Window streams automatically include attached menus, submenus and dialogs. Xshare checks the X11 client that owns the window and follows its `WM_TRANSIENT_FOR` chain to the selected source. Up to 24 extra windows can be included. The video expands to fit menus that extend past the edges. Gaps stay black, and mouse and keyboard events can reach the attached windows.
 
-Separate windows without this relationship remain independent sources. For example, GNOME Terminal may open its About dialog on another monitor without identifying a parent. Search for the dialog in **Windows** or **Apps** to open it directly.
+Separate windows without this relationship remain independent sources. For example, GNOME Terminal may open its About dialog on another monitor without identifying a parent. Search for the dialog in **Windows** or **Apps** to open it directly. Chrome can also open a dropdown without identifying its parent. If the menu is invisible, click the field and use the arrow keys and **Enter**, or share the whole display if appropriate.
 
 ### Sound
 
@@ -82,14 +82,37 @@ App and desktop sound travel from the host to Chrome. Playback continues on the 
 
 1. Open Xshare in Chrome over trusted HTTPS or localhost. Open the host app and turn on **Control**.
 2. Click the microphone or camera icon in the top toolbar and allow access on the client. Each device starts off and can be shared independently. The active button turns red. A red dot on the small toolbar tab reminds you when a device is enabled.
-3. In the host app, open the call settings and select **Xshare Microphone** and **Xshare Camera**. In OBS's **PipeWire Video** plugin, choose **Xshare Video** instead. If the device list is stale, reopen the settings. Use **App sound** separately to hear the call.
+3. In the host app, select **Xshare Microphone** and a camera from the options below. If the device list is stale, reopen the settings. Use **App sound** separately to hear the call.
 4. Click either icon again to stop that device. Releasing Control, changing sources, minimizing the host window or disconnecting stops both. Detaching and reattaching keeps them running.
 
 The virtual devices are available to **other apps on the host desktop** while enabled, even when sharing a single window. Xshare uses the browser's selected devices and does not record them to disk. One viewer at a time can supply each device. On the host, use `--no-microphone` or `--no-camera`, or set `microphone = false` or `camera = false` under `[stream]`, to disallow forwarding. View-only servers disable both.
 
 The host needs PipeWire and a session manager such as WirePlumber. The microphone supplies mono audio at 48 kHz and works with PulseAudio clients through `pipewire-pulse`. The camera supplies 640 × 480 video at up to 15 fps. Apps that only scan `/dev/video*` cannot see PipeWire cameras.
 
-- **Google Meet in Chrome** — Choose the Xshare devices in Meet's **Settings → Audio** and **Settings → Video**. If the camera is missing, fully quit Chrome on the **Linux host**, launch it with `google-chrome --enable-features=WebRtcPipeWireCamera` and grant desktop camera access. The client Chromebook needs no launch flags.
+#### Google Meet and multiple apps
+
+In Meet on the Linux host, select **Settings → Audio → Xshare Microphone** and **Settings → Video → Xshare V4L2**. With the optional virtual cameras below, Chrome can discover the camera while running with its default settings. Stopping sharing ends Chrome's video track. After resuming sharing, you may need to turn video back on in Meet.
+
+For two apps at once, use **Xshare V4L2** in Chrome and **Xshare Video** in OBS. If both apps need V4L2, select **Xshare V4L2 (2)** in the second app. Some loopback drivers allow only one capture stream per device. Two PipeWire apps using the same **Xshare Camera** node also need to agree on a pixel format. Keep the supplying viewer connected with **Control** on, even if a different host app is using the camera.
+
+Without V4L2, use **Xshare Camera** in a PipeWire-aware app. For Chrome versions that require it, enable **PipeWire Camera support** at `chrome://flags/#enable-webrtc-pipewire-camera` on the host, relaunch Chrome and allow desktop camera access. The client Chromebook needs no launch flags.
+
+#### Optional V4L2 cameras
+
+Install [v4l2loopback](https://github.com/v4l2loopback/v4l2loopback) for the running Linux kernel. On Fedora with RPM Fusion, install `akmod-v4l2loopback v4l2loopback v4l-utils` and let akmods build the module. To add both cameras to an already loaded driver for this boot, run these commands once. Skip any devices that already exist.
+
+```sh
+sudo v4l2loopback-ctl add -x 1 -n 'Xshare V4L2'
+sudo v4l2loopback-ctl add -x 1 -n 'Xshare V4L2 (2)'
+```
+
+For persistent setup, include these labels in the module options and load `v4l2loopback` at boot. Fedora's RPM Fusion package already loads it. On a stock installation, the following line in `/etc/modprobe.d/98-v4l2loopback.conf` preserves Fedora's OBS Virtual Camera and adds both Xshare devices on the next boot. Merge any existing custom options first.
+
+```text
+options v4l2loopback devices=3 exclusive_caps=1,1,1 card_label="OBS Virtual Camera,Xshare V4L2,Xshare V4L2 (2)"
+```
+
+The desktop user needs write access to the loopback devices. Xshare finds them by exact label and verifies the driver each time sharing starts. It keeps both PipeWire outputs available if a loopback is missing or busy. With `exclusive_caps=1`, the device files remain present while idle and advertise capture only during sharing. Any process with access to these devices can read the shared camera. Set `XSHARE_V4L2=0` in the host process environment to use PipeWire alone.
 
 #### OBS Studio
 
@@ -98,11 +121,14 @@ For sound, add **Audio Input Capture (PulseAudio)** and select **Xshare Micropho
 | OBS source | Selection |
 | --- | --- |
 | **PipeWire Video** (`obs-studio-plugin-pwvideo` on Fedora) | Set **Source** to **Xshare Video** (`xshare.video`) in place of **(No autoconnect)**. This plugin uses the host PipeWire session directly. |
+| **Video Capture Device (V4L2)** | Select **Xshare V4L2 (2)** if Chrome is using the first card. This source uses the Linux video device directly. |
 | **Video Capture Device (PipeWire) (BETA)** | Allow the host's camera permission prompt. Select **Xshare Camera** (`xshare.camera`) and **640×480, 15 FPS, YUYV422** under **Video Format**. |
 
-You can start OBS before or after Xshare. Enable camera sharing for the first selection. Both outputs disappear when you stop sharing or release **Control**. To resume, turn on **Control** and the camera again. OBS can reconnect to the saved name without a manual link. OBS may continue displaying the last frame while disconnected.
+You can start OBS before or after Xshare. Enable camera sharing for the first selection. The PipeWire outputs disappear when you stop sharing or release **Control**. To resume, turn on **Control** and the camera again. OBS can reconnect to the saved name without a manual link. OBS may continue displaying the last frame while disconnected.
 
-If the beta list stays empty, check the OBS log for `[camera-portal]` messages. A portal can report that a camera exists even if OBS was denied access. Check desktop camera permissions and restart OBS after changing them. For a portal startup failure, check `systemctl --user status xdg-desktop-portal.service`. On LXDE the portal may require an active `graphical-session.target`.
+If the beta list stays empty, check the OBS log for `[camera-portal]` messages. A portal can report that a camera exists even if OBS was denied access. Removing a stored denial allows a new prompt. Look for it on the host desktop when starting OBS, as it can appear outside the shared window. For a portal startup failure, check `systemctl --user status xdg-desktop-portal.service`. On LXDE the portal may require an active `graphical-session.target`.
+
+On Fedora, a blank application ID in `flatpak permissions devices camera` can apply to multiple unidentified desktop apps. To request permission specifically for the Fedora OBS package, close OBS, run `systemd-run --user --scope --unit=app-com.obsproject.Studio-$$.scope /usr/bin/obs` in a host terminal and look for **Allow OBS Studio to Use the Camera?** This uses the installed desktop ID and leaves the shared permission alone.
 
 ### Reading the HUD
 
@@ -198,7 +224,7 @@ The Python gateway uses aiohttp to serve local HTML, CSS and JavaScript. No exte
 - XDamage tracks changes. XFixes filters monitor updates to the selected rectangle. MIT-SHM speeds up local pixel transfers where available. The helper allows up to three unacknowledged frames before waiting for the browser to catch up.
 - FFmpeg scales and encodes H.264 with NVENC when available, then tries libx264. Use `--software` to skip NVENC. Chrome decodes with [WebCodecs](https://developer.mozilla.org/en-US/docs/Web/API/VideoDecoder) using [Annex B frames](https://www.w3.org/TR/webcodecs-avc-codec-registration/). JPEG is the compatibility fallback. The status bar reports the active encoder, dimensions and measured bandwidth.
 - Optional sound uses PulseAudio playback monitors and 20 ms stereo Opus packets at 48 kHz on the authenticated WebSocket. WebCodecs decodes the audio and Web Audio schedules playback with a bounded queue.
-- Client microphone and camera packets travel back over the same authenticated WebSocket as Opus and JPEG. Each device has its own short-lived `xshare-devices` process. The camera decodes each JPEG once for both the webcam and OBS production stream. It skips decoding when neither has a consumer. Slow consumers drop packets to keep input responsive.
+- Client microphone and camera packets travel back over the same authenticated WebSocket as Opus and JPEG. Each device has its own short-lived `xshare-devices` process. All PipeWire and V4L2 outputs share one JPEG decode and at most one YUY2 conversion per frame. Slow consumers drop packets to keep input responsive.
 - XFixes supplies the host cursor image, transparency, position and hotspot independently of video frames. The host image disappears outside the source and when another window covers the pointer. **Auto** moves the overlay locally without waiting for the host to send coordinates back. Changes to the image still travel over the network.
 - XTest sends mouse and keyboard events. A covered click or loss of keyboard focus can pause control. Enable **Control** again to raise the source.
 - The XTEST virtual keyboard can have a different layout from the physical keyboard. For committed text, Xshare looks up each character on the virtual device, including Shift and AltGr levels. If a symbol is missing, it temporarily assigns an unused keycode on that device. This can be visible on the shared X11 master keyboard. Xshare leaves physical keyboard maps alone and clears its unchanged assignments when control is released, the viewer loses focus or the stream ends. A forced worker kill can prevent cleanup. Support for unusual characters depends on available keycodes and the receiving application. Xshare reports when it cannot map a character.
@@ -230,5 +256,7 @@ tests/browser.sh --software
 tests/audio.sh
 tests/audio.sh devices
 ```
+
+The device test disables V4L2 by default. To test both configured loopbacks alongside PipeWire, run `XSHARE_TEST_V4L2=1 tests/audio.sh devices` with both cards idle. This requires v4l2loopback with sysfs state reporting, `v4l2-ctl` and GStreamer's `v4l2src`. The simulated camera will be visible to local apps during the test.
 
 The checks run on isolated Xvfb displays. The first command needs Xvfb, xauth, Openbox, xrandr, OpenSSL, Python Tk and Pillow. It tests authorization, view-only restrictions, capture under occlusion, HTTPS and two 4K monitors. The browser test additionally needs Node.js, xterm, xprop, setxkbmap, xinput, xkbcomp, the Playwright module (`npm install --no-save playwright`) and Chrome (override the path with `CHROME`). It covers an actual browser window, focus, clicks, typing, live video, resizing, restore, source switching and closure. A second Xvfb runs a French Linux Chrome client for the dead key and AltGr tests. Windows-style AltGr events are simulated.

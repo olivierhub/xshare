@@ -742,12 +742,12 @@ for (const name of Object.keys(deviceNames)) {
   };
 }
 function deviceStatus(text) {
-  const [name, status] = text.split("-");
+  const [name, status, output] = text.split("-");
   const device = sharing.get(name);
   if (!device?.track) return;
   if (status !== "ready") return stopDevice(device, status === "busy" ?
     deviceNames[name] + " is in use by another viewer." : "Cannot create " + deviceNames[name] + ". Check PipeWire on the host.");
-  if (!device.reader) forwardDevice(device);
+  if (!device.reader) forwardDevice(device, output);
 }
 function devicePacket(device, tag, data) {
   if (sharing.get(device.name) !== device || device.ws.readyState !== WebSocket.OPEN ||
@@ -758,7 +758,7 @@ function devicePacket(device, tag, data) {
   else packet.set(new Uint8Array(data), 1);
   device.ws.send(packet);
 }
-async function forwardDevice(device) {
+async function forwardDevice(device, output) {
   const {name, track} = device;
   const failed = () => stopDevice(device, "Cannot forward this " + name + ".");
   try {
@@ -766,7 +766,9 @@ async function forwardDevice(device) {
     const canvas = name === "camera" ? new OffscreenCanvas(640, 480) : null;
     const ctx = canvas?.getContext("2d", {alpha:false});
     updateDevice(name);
-    device.notice = "Sharing with host apps. Select " + deviceNames[name] + " in the app.";
+    device.notice = output === "v4l2" ?
+      "Sharing camera. Select Xshare V4L2 in Chrome or Xshare Video in OBS." :
+      "Sharing with host apps. Select " + deviceNames[name] + " in the app.";
     notice(device.notice);
     while (sharing.get(name) === device) {
       const {done, value:frame} = await device.reader.read();

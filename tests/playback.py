@@ -39,6 +39,8 @@ def fixture():
 
 def test(devices=False):
     with tempfile.TemporaryDirectory() as runtime:
+        # A private PipeWire server doesn't isolate kernel video devices.
+        os.environ["XSHARE_V4L2"] = "1" if os.environ.get("XSHARE_TEST_V4L2") == "1" else "0"
         os.environ.update(XDG_RUNTIME_DIR=runtime, PIPEWIRE_RUNTIME_DIR=runtime,
                           XDG_CONFIG_HOME=runtime, XDG_STATE_HOME=runtime,
                           PULSE_SERVER=f"unix:{runtime}/pulse/native")
@@ -46,7 +48,8 @@ def test(devices=False):
         config = Path(runtime) / "wireplumber/wireplumber.conf.d"
         config.mkdir(parents=True)
         (config / "10-test.conf").write_text(
-            "wireplumber.profiles = { main = { monitor.alsa = disabled monitor.bluez = disabled } }\n")
+            "wireplumber.profiles = { main = { monitor.alsa = disabled monitor.bluez = disabled "
+            "monitor.v4l2 = disabled monitor.libcamera = disabled } }\n")
         processes = []
         def start(*args, **kwargs):
             proc = sp.Popen(args, **kwargs)
