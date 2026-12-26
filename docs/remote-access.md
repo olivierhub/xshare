@@ -5,7 +5,7 @@ The simplest setup keeps the Xshare listener on `127.0.0.1:8765`. It can serve a
 | Route | Client | What permits a connection |
 | --- | --- | --- |
 | SSH | Browser and SSH port forward | SSH login, then Xshare key |
-| Headscale | Browser on an enrolled device | Private mesh policy, trusted HTTPS certificate, then Xshare key |
+| Headscale | Browser on an enrolled device | Private mesh policy, trusted HTTPS certificate, then desktop password (if enabled) or Xshare key |
 | Cloudflare Tunnel | Browser | Cloudflare Access with an approved Google identity, then Xshare key |
 
 A key permits access to the configured sources for the lifetime of the process. It is shared across routes. Anyone granted control can interact with the live desktop. Consider setting `allow_control = false` and `audio = false` in the stream section. Keep every local user who can change the proxy or take over the loopback port within your trust boundary. For immediate revocation stop the user service, including when removing a user from an upstream policy. Restart to issue a fresh key.
@@ -35,6 +35,24 @@ For a personal Chromebook, this is the preferred route for games and sustained s
 4. Test with an allowed device and a separate disallowed device. The first should see the pairing page and receive HTTP 401 on `/api/sources` before pairing. The second should be unable to connect. Check that the LAN address is unreachable on that port. Pair, choose a source and confirm a live frame arrives over WSS.
 
 For raw WireGuard, use the same proxy layout with the private WireGuard address and the relevant interface rules. You can also use Xshare's direct TLS mode with a certificate readable by the desktop user. Leave `proxy_origins` empty in that mode.
+
+### Desktop password sign-in
+
+To skip SSH and `xshare link`, use the packaged user service on a single-user workstation. In `~/.config/xshare/config.toml`, add `pam_origin` to the existing server section. Copy the exact private HTTPS origin from `proxy_origins`.
+
+```toml
+[server]
+proxy_origins = ["https://desktop.mesh.example:8765"]
+pam_origin = "https://desktop.mesh.example:8765"
+```
+
+Run `xshare check-config` and `systemctl --user restart xshare.service`. Open **https://desktop.mesh.example:8765/** on the enrolled device, using your own hostname. Enter the Linux password of the desktop user running Xshare. **Use an access key** still works. SSH loopback and other configured origins keep key pairing. Remove `pam_origin` and restart to disable password sign-in.
+
+The TLS proxy can read the password. Use only a trusted local proxy on the mesh, keep request body logging off and restrict access to your devices. The proxy must preserve Host and Origin and forward to loopback. Local processes can supply those headers or take over a vacant loopback port. Use key pairing on a shared host or through a third-party proxy. Never set `pam_origin` to a Cloudflare hostname.
+
+The RPM and DEB install `/etc/pam.d/xshare` and a non-setuid helper. The systemd user manager runs the helper once per attempt. It accepts a single password prompt, verifies the account and opens no new desktop session. Multi-step prompts and password changes are unsupported. Xshare allows one check at a time and five attempts per minute across the service. Host lockout policies also apply.
+
+The browser sends the password once and stores a separate session token in the tab. It works only on the chosen origin for up to eight hours. **Disconnect** revokes that session and closes its streams. Restarting the service ends all sessions and rotates the key.
 
 ## Optional browser-only Cloudflare route
 

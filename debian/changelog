@@ -1,3 +1,9 @@
+xshare (0.2.0-1) unstable; urgency=medium
+
+  * Support desktop password sign-in on one private HTTPS origin.
+
+ -- Xshare contributors <packaging@xshare.invalid>  Sat, 26 Dec 2026 09:00:00 +0100
+
 xshare (0.1.0-1) unstable; urgency=medium
 
   * Initial package with the browser viewer and optional user service.

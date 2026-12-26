@@ -3,7 +3,7 @@
 Open an existing X11 application window in Chrome. The application keeps running on the host desktop. You can also choose one RandR monitor, including either half of a dual 4K desktop.
 
 For an installed desktop, see [Packages and the user service](#packages-and-the-user-service).
-The [connection guide](docs/remote-access.md) covers private Headscale HTTPS and an optional Google-protected Cloudflare Tunnel.
+The [connection guide](docs/remote-access.md) covers private Headscale HTTPS with optional [desktop password sign-in](docs/remote-access.md#desktop-password-sign-in) and a Google-protected Cloudflare Tunnel.
 
 ## Start
 
@@ -63,9 +63,9 @@ The packages include the compiled helper, web client and an opt-in systemd user 
 
 ```sh
 # Fedora 44
-sudo dnf install ./dist/x86_64/xshare-0.1.0-1.fc44.x86_64.rpm
+sudo dnf install ./dist/x86_64/xshare-0.2.0-1.fc44.x86_64.rpm
 # Debian 13
-sudo apt install ./dist/xshare_0.1.0-1_amd64.deb
+sudo apt install ./dist/xshare_0.2.0-1_amd64.deb
 ```
 
 Run the next steps as the desktop user in an X11 terminal. Stop any foreground Xshare process on the same port before starting the service. This invalidates its previous link.
@@ -80,6 +80,8 @@ xshare link
 ```
 
 The service listens on `127.0.0.1:8765` by default. It writes the private link to `$XDG_RUNTIME_DIR/xshare/link` with mode 0600. Use `xshare link` locally or in a private SSH session. Restarting generates a fresh key. Stopping the service or closing the X server removes the link. Locking the desktop does not stop sharing.
+
+On a private Headscale HTTPS proxy, you can [enable PAM](docs/remote-access.md#desktop-password-sign-in) to open the bare URL and enter your Linux desktop password. The default configuration still requires a key.
 
 To start automatically, choose **one** option for the desktop session.
 

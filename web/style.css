@@ -43,6 +43,7 @@ svg:not(.illustration) {width: 19px; height: 19px; stroke: currentColor; fill: n
 .entry:focus-within {border-color: var(--accent)}
 .entry input::placeholder {color: #92929e}
 .pair .entry {margin: 7px 0 14px; height: 47px}
+#switch-login {width: 100%; max-width: 385px; margin-top: 6px; color: var(--accent)}
 .illustration {display: block; width: 100%; background: radial-gradient(ellipse, #352c59, transparent 70%)}
 .primary, #control[aria-pressed=true] {background: var(--accent); color: #211b3f; font-weight: 600}
 .primary {width: 100%; height: 45px; font-size: 15px}

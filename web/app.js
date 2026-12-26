@@ -6,6 +6,7 @@ let items = [], kind = "window", viewOnly = true, selected = null;
 let typedKeys = false, clientLayout = false, previousDisplay = null, chooser = null;
 let supportsAudio = false, supportsMetrics = false;
 let previews, observer, toastTimer, loading = 0;
+let pam = false;
 const screenCanvas = $("screen");
 const cursorCanvas = $("cursor");
 const clientText = $("client-text");
@@ -26,7 +27,8 @@ function notice(text) {
 
 async function api(path, options = {}) {
   const response = await fetch("/api/" + path, {
-    ...options, headers: {Authorization: "Bearer " + key}, cache: "no-store"
+    ...options, headers: {Authorization: "Bearer " + key}, cache: "no-store",
+    referrerPolicy: "same-origin", redirect: "error"
   });
   if (!response.ok) throw new Error(String(response.status));
   return response;
@@ -42,6 +44,16 @@ function stopPreviews() {
   $("hidden-list").replaceChildren();
 }
 
+function loginForm(password, error = "") {
+  $("password").value = $("secret").value = "";
+  $("signin").hidden = !password;
+  $("pairing").hidden = password;
+  $("switch-login").hidden = !pam;
+  $("switch-login").textContent = password ? "Use an access key" : "Use desktop password";
+  $("auth-error").textContent = error;
+  $(password ? "password" : "secret").focus();
+}
+
 function logout(error = "") {
   ++loading;
   stopPreviews();
@@ -50,9 +62,8 @@ function logout(error = "") {
   sessionStorage.removeItem("xshare");
   $("connected").hidden = true;
   $("query").value = "";
-  $("auth-error").textContent = error;
   page("login");
-  $("secret").focus();
+  loginForm(pam, error);
 }
 
 async function refresh(activate = null) {
@@ -90,7 +101,7 @@ async function refresh(activate = null) {
     }
   } catch (error) {
     if (seq !== loading) return;
-    if (error.message === "401") logout("That key is invalid or has expired.");
+    if (error.message === "401") logout("Access expired or invalid. Please reconnect.");
     else if (!$("login").hidden || $("connected").hidden) logout("Cannot reach the desktop. Check that Xshare is running.");
     else notice("Could not refresh sources. Check the connection.");
   } finally {
@@ -182,13 +193,43 @@ function drawSources() {
   $("hidden-windows").querySelector("span").textContent = count;
 }
 
+$("switch-login").onclick = () => loginForm($("signin").hidden);
+$("signin").onsubmit = async event => {
+  event.preventDefault();
+  const submit = $("signin").querySelector("button");
+  if (!pam || submit.disabled) return;
+  submit.disabled = $("switch-login").disabled = true;
+  $("auth-error").textContent = "";
+  try {
+    const pending = fetch("/api/login", {
+      method: "POST", headers: {"Content-Type": "application/octet-stream"},
+      body: $("password").value, cache: "no-store", credentials: "omit",
+      referrerPolicy: "same-origin", redirect: "error"
+    });
+    $("password").value = "";
+    const response = await pending;
+    if (response.status === 429) return loginForm(true, "Too many attempts. Try again in a minute.");
+    if (response.status === 401) return loginForm(true, "Sign-in failed. Check your desktop password.");
+    if (!response.ok) throw new Error();
+    key = (await response.json()).token;
+    await refresh();
+  } catch {
+    loginForm(true, "Cannot sign in. Retry or use an access key.");
+  } finally {
+    submit.disabled = $("switch-login").disabled = false;
+  }
+};
 $("pairing").onsubmit = event => {
   event.preventDefault();
   key = $("secret").value.trim().split("#").pop();
   $("secret").value = "";
   refresh();
 };
-$("leave").onclick = () => logout();
+$("leave").onclick = () => {
+  if (pam) api("logout", {method:"POST", keepalive:true}).catch(() =>
+    notice("Disconnected locally. Could not end the session on the desktop."));
+  logout();
+};
 $("reload").onclick = () => refresh();
 $("query").oninput = drawSources;
 for (const type of ["window", "monitor"]) {
@@ -620,8 +661,9 @@ function connect(jpeg = !("VideoDecoder" in window)) {
   ws.onclose = event => {
     if (s !== session) return;
     cleanup();
-    message(event.code === 1000 ? "This window has closed." : "Stream unavailable. Check the source or connection.", "Reconnect");
     if (document.fullscreenElement) document.exitFullscreen();
+    if (event.code === 4001) return logout("Session ended. Please sign in again.");
+    message(event.code === 1000 ? "This window has closed." : "Stream unavailable. Check the source or connection.", "Reconnect");
   };
 }
 
@@ -933,5 +975,14 @@ screenCanvas.onpointercancel = window.onblur = () => {
 };
 window.onpagehide = cleanup;
 
-if (key) refresh();
-else logout();
+async function start() {
+  if (location.protocol === "https:") {
+    try {
+      const response = await fetch("/api/auth", {cache:"no-store", redirect:"error"});
+      pam = response.ok && (await response.json()).pam === true;
+    } catch { /* Key pairing remains available. */ }
+  }
+  if (key) refresh();
+  else logout();
+}
+start();

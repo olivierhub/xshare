@@ -1,4 +1,5 @@
 /xshare-capture
+/xshare-pam
 __pycache__/
 *.pem
 *.key

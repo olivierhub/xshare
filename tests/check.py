@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 from aiohttp import WSMsgType, WSServerHandshakeError
 from aiohttp.test_utils import TestClient, TestServer
@@ -83,6 +84,30 @@ class SmokeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await ws.receive(timeout=2)).data, 1008)
         ws = await self.connect(self.window, "invalid")
         self.assertEqual((await ws.receive(timeout=2)).data, 1008)
+
+    async def test_password_disconnect(self):
+        origin = "https://desktop.mesh.example:8765"
+        host = {"Host": origin.split("//")[1]}
+        gateway = server.Gateway(TOKEN, self.window, True, allow_audio=False,
+                                 proxy_origins=[origin], pam_origin=origin)
+        async with TestClient(TestServer(gateway.app())) as client:
+            with patch("auth.verify", return_value=True):
+                login = await client.post("/api/login", headers=host | {"Origin": origin},
+                                          data=b"test password")
+            token = (await login.json())["token"]
+            headers = host | {"Authorization": "Bearer " + token}
+            preview = await client.get("/api/preview/" + self.window, headers=headers)
+            self.assertEqual(preview.status, 200)
+            async with client.ws_connect("/stream", origin=origin, headers=host) as ws:
+                await ws.send_json(dict(id=self.window, token=token, fps=15, height=720, jpeg=True))
+                await ws.receive_bytes(timeout=3)
+                response = await client.post("/api/logout", headers=headers | {"Origin": origin})
+                self.assertEqual(response.status, 204)
+                async with asyncio.timeout(4):
+                    while (msg := await ws.receive()).type == WSMsgType.BINARY:
+                        pass
+                self.assertEqual(msg.data, 4001)
+            self.assertEqual((await client.get("/api/sources", headers=headers)).status, 401)
 
     async def test_backpressure(self):
         ws = await self.client.ws_connect("/stream", origin=self.origin)

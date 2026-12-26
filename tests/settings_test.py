@@ -28,6 +28,7 @@ class ConfigTest(unittest.TestCase):
 [server]
 port = 8989
 proxy_origins = ["https://a.example:8765", "https://b.example"]
+pam_origin = "https://b.example"
 [stream]
 allow_control = false
 window = "0X1234"
@@ -36,7 +37,9 @@ fps = 15
 height = 720
 """)
         self.assertEqual(parse_args([]).port, 8765)
+        self.assertIsNone(parse_args([]).pam_origin)
         args = parse_args(["service"])
+        self.assertEqual(args.pam_origin, "https://b.example")
         self.assertEqual(args.port, 8989)
         self.assertEqual(args.proxy_origins, ["https://a.example:8765", "https://b.example"])
         self.assertEqual((args.fps, args.height, args.window), (15, 720, "0x1234"))
@@ -50,6 +53,8 @@ height = 720
             '[server]\nport = true', '[server]\nport = 99999', '[stream]\nheight = 1',
             '[stream]\nfps = 25', '[stream]\nallow_control = "false"', '[stream]\nallow_controls = false',
             '[auth]\nmode = "none"', '[stream]\nwindow = "invalid"', '[server',
+            '[server]\npam_origin = true', '[server]\npam_origin = "https://a.example"',
+            '[server]\nproxy_origins = ["https://a.example"]\npam_origin = "https://b.example"',
             '[server]\nbind = "10.0.0.2"\ncert = "/a"\nkey = "/b"\nproxy_origins = ["https://a"]',
         ] + [f'[server]\nproxy_origins = [{host}]' for host in [
             '1', '"http://bad"', '"https://*.example"', '"https://a/b"', '"https://x:123456"',

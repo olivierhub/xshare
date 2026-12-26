@@ -28,3 +28,5 @@ xshare check-config --config /usr/share/xshare/config.toml
 xvfb-run -a xshare list >/dev/null
 test -f /usr/lib/systemd/user/xshare.service
 test -f /usr/libexec/xshare/web/index.html
+test -x /usr/libexec/xshare/xshare-pam
+test -f /etc/pam.d/xshare

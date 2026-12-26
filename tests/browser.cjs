@@ -135,9 +135,11 @@ async function keyboardTest(page, url) {
     };
     await page.goto(url.split("#")[0]);
     await page.waitForSelector("#login");
+    assert(await page.isHidden("#signin"));
+    assert(await page.isHidden("#switch-login"));
     await shot("login");
     await page.fill("#secret",url);
-    await page.click(".primary");
+    await page.click("#pairing .primary");
     await page.waitForSelector("#grid img:not([hidden])");
     await wait(450);
     await shot("picker");

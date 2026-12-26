@@ -9,17 +9,25 @@ DOC := $(DESTDIR)/usr/share/doc/xshare
 xshare-capture: $(wildcard native/*.c native/*.h)
 	$(CC) -std=c11 -D_POSIX_C_SOURCE=200809L $(CPPFLAGS) $(CFLAGS) -Wall -Wextra $(shell pkg-config --cflags $(PKGS)) native/*.c -o $@ $(LDFLAGS) $(shell pkg-config --libs $(PKGS))
 
+xshare-pam: packaging/xshare-pam.c
+	$(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Wall -Wextra $< -o $@ $(LDFLAGS) -lpam
+
 .PHONY: check install dist rpm deb
 check: xshare-capture
 	python3 tests/settings_test.py
+	python3 tests/auth_test.py
 	xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' sh -c 'XSHARE_TEST="$$DISPLAY" python3 tests/check.py'
 	xvfb-run -a -s '-screen 0 7680x2160x24 -nolisten tcp' sh -c 'XSHARE_TEST="$$DISPLAY" python3 tests/displays.py'
 	python3 tests/service.py
 
-install: xshare-capture
+install: xshare-capture $(if $(PAM_PROFILE),xshare-pam)
 	install -Dm755 packaging/xshare $(DESTDIR)/usr/bin/xshare
 	install -Dm755 -t $(LIBEXEC) xshare-capture packaging/start-session
-	install -m644 -t $(LIBEXEC) server.py settings.py audio.py
+	install -m644 -t $(LIBEXEC) server.py settings.py audio.py auth.py
+ifdef PAM_PROFILE
+	install -m755 -t $(LIBEXEC) xshare-pam
+	install -Dm644 packaging/pam.$(PAM_PROFILE) $(DESTDIR)/etc/pam.d/xshare
+endif
 	install -Dm644 -t $(LIBEXEC)/web web/index.html web/app.js web/mark.svg web/style.css
 	install -Dm644 -t $(DESTDIR)/usr/lib/systemd/user packaging/xshare.service
 	install -Dm644 -t $(DOC) README.md
@@ -30,10 +38,11 @@ install: xshare-capture
 dist:
 	mkdir -p dist
 	tar --sort=name --owner=0 --group=0 --numeric-owner --transform='s,^,$(NAME)/,' \
-	    -czf $(SOURCE) Makefile README.md xshare audio.py server.py settings.py \
+	    -czf $(SOURCE) Makefile README.md xshare audio.py auth.py server.py settings.py \
 	    native/*.c native/*.h web/*.html web/*.css web/*.js web/*.svg docs/*.md \
 	    tests/*.py tests/*.sh tests/*.cjs debian/control debian/changelog debian/rules \
 	    packaging/xshare packaging/start-session packaging/xshare.caddyfile packaging/xshare.desktop \
+	    packaging/xshare-pam.c packaging/pam.fedora packaging/pam.debian \
 	    packaging/xshare.service packaging/xshare.spec packaging/config.toml packaging/cloudflared.yml packaging/ci.sh
 
 rpm: dist

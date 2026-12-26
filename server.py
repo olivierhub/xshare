@@ -13,6 +13,7 @@ import unicodedata
 
 from aiohttp import web, WSMsgType
 import audio
+import auth
 from settings import FPS, HEIGHTS, parse_args
 
 BASE = Path(__file__).resolve().parent
@@ -150,7 +151,7 @@ async def receive_controls(ws, proc, view_only, sound):
             await proc.stdin.drain()
 
 
-async def stream(ws, xid, fps, height, codec, view_only, cursor, metrics, allow_audio):
+async def stream(ws, xid, fps, height, codec, view_only, cursor, metrics, allow_audio, revoked=None):
     flags = ["cursor"] if cursor else []
     if metrics:
         flags.append("metrics")
@@ -160,7 +161,7 @@ async def stream(ws, xid, fps, height, codec, view_only, cursor, metrics, allow_
     tasks = [asyncio.create_task(send_video(ws, proc, sound)),
              asyncio.create_task(receive_controls(ws, proc, view_only, sound))]
     try:
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait(tasks + ([revoked] if revoked else []), return_when=asyncio.FIRST_COMPLETED)
     finally:
         for task in tasks:
             task.cancel()
@@ -172,26 +173,31 @@ async def stream(ws, xid, fps, height, codec, view_only, cursor, metrics, allow_
         except asyncio.TimeoutError:
             proc.kill()
             await proc.communicate()
-        if not ws.closed:
+        if revoked and revoked.done():
+            await ws.close(code=4001, message=b"Session ended")
+        elif not ws.closed:
             failed = proc.returncode != 0 or any(isinstance(r, ValueError) for r in results)
             await ws.close(code=1011 if failed else 1000, message=b"Source stopped")
 
 
 class Gateway:
     def __init__(self, token, pinned=None, view_only=False, software=False, allow_audio=True,
-                 *, proxy_origins=(), fps=30, height=1080):
+                 *, proxy_origins=(), pam_origin=None, fps=30, height=1080):
         self.token = token
         self.pinned = pinned
         self.view_only = view_only
         self.software = software
         self.allow_audio = allow_audio and audio.available()
         self.proxy_origins = proxy_origins
+        self.password = auth.PasswordLogin(pam_origin)
         self.defaults = {"fps": fps, "height": height}
         self.thumbnails = asyncio.Semaphore(2)
         self.sockets = set()
 
-    def authorized(self, value):
-        return isinstance(value, str) and secrets.compare_digest(value.encode(), self.token.encode())
+    def authorized(self, request, value):
+        return isinstance(value, str) and (
+            secrets.compare_digest(value.encode(), self.token.encode()) or
+            self.password.authorized(request, value))
 
     @web.middleware
     async def check_origin(self, request, handler):
@@ -209,10 +215,11 @@ class Gateway:
         origins = request.headers.getall("Origin", [])
         if (origins or request.path == "/stream") and origins != [origin]:
             raise web.HTTPForbidden()
+        request["origin"] = origin
         return await handler(request)
 
     async def api(self, request):
-        if not self.authorized(request.headers.get("Authorization", "").removeprefix("Bearer ")):
+        if not self.authorized(request, request.headers.get("Authorization", "").removeprefix("Bearer ")):
             raise web.HTTPUnauthorized()
         if request.path == "/api/sources":
             items = await sources(self.pinned, bounds=request.query.get("bounds") == "1")
@@ -242,8 +249,9 @@ class Gateway:
         try:
             # Authenticate before starting an X11 worker. Never put secrets in a query string.
             hello = await ws.receive_json(timeout=5)
-            if not isinstance(hello, dict) or not self.authorized(hello.get("token")):
+            if not isinstance(hello, dict) or not self.authorized(request, hello.get("token")):
                 return await self.reject(ws)
+            revoked = self.password.sessions.get(hello["token"])
             xid = hello.get("id")
             if not isinstance(xid, str) or xid not in await sources(self.pinned):
                 return await self.reject(ws)
@@ -255,7 +263,7 @@ class Gateway:
             if hello.get("jpeg") is True:
                 codec, fps = "jpeg", min(fps, 15)
             await stream(ws, xid, fps, height, codec, self.view_only, hello.get("cursor") is True,
-                         hello.get("metrics") is True, self.allow_audio)
+                         hello.get("metrics") is True, self.allow_audio, revoked)
         except (ValueError, TypeError, asyncio.TimeoutError, web.HTTPException):
             return await self.reject(ws)
         finally:
@@ -267,6 +275,8 @@ class Gateway:
         return ws
 
     async def shutdown(self, app):
+        for token in list(self.password.sessions):
+            self.password.revoke(token)
         for ws in list(self.sockets):
             await ws.close(code=1001, message=b"Server stopped")
 
@@ -275,6 +285,9 @@ class Gateway:
         app.on_shutdown.append(self.shutdown)
         app.router.add_get("/", asset)
         app.router.add_get(r"/{name:app\.js|style\.css|mark\.svg}", asset)
+        app.router.add_get("/api/auth", self.password.methods)
+        app.router.add_post("/api/login", self.password.login)
+        app.router.add_post("/api/logout", self.password.logout)
         app.router.add_get("/api/sources", self.api)
         app.router.add_get("/api/preview/{xid}", self.api)
         app.router.add_post("/api/restore/{xid}", self.api)
@@ -301,7 +314,8 @@ def notify_ready():
 async def serve(args, tls):
     token = secrets.token_urlsafe(24)
     gateway = Gateway(token, args.window, args.view_only, args.software, not args.no_audio,
-                      proxy_origins=args.proxy_origins, fps=args.fps, height=args.height)
+                      proxy_origins=args.proxy_origins, pam_origin=args.pam_origin,
+                      fps=args.fps, height=args.height)
     host = socket.gethostname() if args.bind.is_unspecified else args.bind
     base = f"{'https' if tls else 'http'}://{host}:{args.port}"
     url = f"{args.proxy_origins[0] if args.proxy_origins else base}/#{token}"
@@ -358,6 +372,11 @@ def main():
     if args.cert:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(args.cert, args.key)
+    if args.pam_origin and args.action != "list":
+        try:
+            auth.check_installation()
+        except ValueError as exc:
+            sys.exit(str(exc))
     if args.action == "check-config":
         print("Configuration OK")
         return

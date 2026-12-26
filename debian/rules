@@ -1,9 +1,12 @@
 #!/usr/bin/make -f
+export PAM_PROFILE=debian
+
 %:
 	dh $@
 
 override_dh_auto_test:
 	python3 tests/settings_test.py
+	python3 tests/auth_test.py
 	python3 server.py check-config --config packaging/config.toml
 
 override_dh_installsystemduser:

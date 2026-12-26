@@ -32,7 +32,8 @@ def read_config(path):
     with path.open("rb") as f:
         data = tomllib.load(f)
     fields = {
-        "server": {"bind": str, "port": int, "cert": str, "key": str, "proxy_origins": list},
+        "server": {"bind": str, "port": int, "cert": str, "key": str, "proxy_origins": list,
+                   "pam_origin": str},
         "stream": {"allow_control": bool, "audio": bool, "software": bool,
                    "window": str, "fps": int, "height": int},
     }
@@ -70,7 +71,7 @@ def parse_args(argv=None):
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--cert", help="TLS certificate chain (PEM)")
     parser.add_argument("--key", help="TLS private key (PEM)")
-    parser.set_defaults(proxy_origins=[], fps=30, height=1080)
+    parser.set_defaults(proxy_origins=[], pam_origin=None, fps=30, height=1080)
     args = parser.parse_args(argv)
     path = args.config
     if path is None and args.action in ("service", "check-config"):
@@ -96,4 +97,6 @@ def parse_args(argv=None):
         args.proxy_origins = [proxy_origin(value) for value in args.proxy_origins]
     except ValueError as exc:
         parser.error(str(exc))
+    if args.pam_origin is not None and args.pam_origin not in args.proxy_origins:
+        parser.error("server.pam_origin must match one of the HTTPS proxy_origins.")
     return args

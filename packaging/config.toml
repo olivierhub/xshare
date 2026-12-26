@@ -9,6 +9,10 @@ port = 8765
 proxy_origins = []
 # proxy_origins = ["https://desktop.mesh.example:8765", "https://share.example.org"]
 
+# Optional desktop password sign-in for one private HTTPS proxy origin above.
+# Requires the packaged PAM helper and a systemd user session.
+# pam_origin = "https://desktop.mesh.example:8765"
+
 # For direct TLS instead, set bind to the private interface address, leave
 # proxy_origins empty and specify both absolute PEM paths.
 # cert = "/path/to/fullchain.pem"
