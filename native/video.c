@@ -1,6 +1,7 @@
 #include "video.h"
 #include <arpa/inet.h>
 #include <libavcodec/avcodec.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/opt.h>
 #include <libswscale/swscale.h>
 #include <stdio.h>
@@ -9,6 +10,7 @@
 
 static struct SwsContext *scale;
 static AVCodecContext *enc;
+static AVBufferRef *cuda;
 static AVFrame *frame;
 static AVPacket *pkt;
 static tjhandle jpeg;
@@ -21,11 +23,13 @@ bool record(unsigned char tag, const void *payload, int size) {
            fwrite(payload, 1, size, stdout) == (size_t)size && fflush(stdout) == 0;
 }
 
-void close_video(void) {
+void close_video(bool resizing) {
     if (jpeg)
         tjDestroy(jpeg);
     jpeg = NULL;
     avcodec_free_context(&enc);
+    if (!resizing)
+        av_buffer_unref(&cuda);
     av_frame_free(&frame);
     av_packet_free(&pkt);
     sws_freeContext(scale);
@@ -57,6 +61,8 @@ static bool open_h264(int kind, int w, int h, int fps) {
     AVDictionary *opts = NULL;
     av_dict_set(&opts, "profile", "high", 0);
     if (kind == NVENC) {
+        if (cuda)
+            enc->hw_device_ctx = av_buffer_ref(cuda);
         av_dict_set(&opts, "preset", "p2", 0);
         av_dict_set(&opts, "tune", "ull", 0);
         av_dict_set(&opts, "zerolatency", "1", 0);
@@ -78,6 +84,27 @@ static bool open_h264(int kind, int w, int h, int fps) {
     return true;
 }
 
+static bool open_nvenc(int w, int h, int fps) {
+    // The encoder is size-specific, but initializing a CUDA context for every
+    // size can take longer than the interval between consecutive resizes.
+    static enum { REUSE_DEVICE, AUTO_DEVICE, NO_DEVICE } mode;
+    if (mode == NO_DEVICE || !avcodec_find_encoder_by_name("h264_nvenc"))
+        return false;
+    if (mode == AUTO_DEVICE)
+        return open_h264(NVENC, w, h, fps);
+    if (!cuda && av_hwdevice_ctx_create(&cuda, AV_HWDEVICE_TYPE_CUDA, NULL, NULL, 0) < 0) {
+        // Avoid probing for an absent GPU on every resize of this stream.
+        mode = open_h264(NVENC, w, h, fps) ? AUTO_DEVICE : NO_DEVICE;
+        return mode == AUTO_DEVICE;
+    }
+    if (open_h264(NVENC, w, h, fps))
+        return true;
+    // Let FFmpeg try its own device selection, e.g. on multi-GPU hosts.
+    av_buffer_unref(&cuda);
+    mode = AUTO_DEVICE;
+    return open_h264(NVENC, w, h, fps);
+}
+
 static bool init_video(int width, int height, int fps, int limit, const char *codec) {
     av_log_set_level(AV_LOG_ERROR);
     // Fit within a 16:9 bounding box. Keep the aspect of portrait and ultrawide windows.
@@ -86,7 +113,7 @@ static bool init_video(int width, int height, int fps, int limit, const char *co
     int h = FFMAX(2, (int)(height * ratio) & ~1);
     bool preview = !strcmp(codec, "preview");
     if (!preview && strcmp(codec, "jpeg") &&
-        ((!strcmp(codec, "auto") && open_h264(NVENC, w, h, fps)) || open_h264(X264, w, h, fps))) {
+        ((!strcmp(codec, "auto") && open_nvenc(w, h, fps)) || open_h264(X264, w, h, fps))) {
         pkt = av_packet_alloc();
         if (!pkt)
             return false;

@@ -341,10 +341,18 @@ function stagePixels() {
     height: Math.round(rect.bottom * ratio) - Math.round(rect.top * ratio)};
 }
 
-let resizeTimer, resizing = false;
+let stageWindow, stageObserver, resizeTimer, resizing = false;
+let lastResize = -Infinity, lastSize = "";
+function resetResize() {
+  stageWindow?.clearTimeout(resizeTimer);
+  resizeTimer = null;
+  lastResize = -Infinity;
+  lastSize = "";
+}
 function setResize(enabled) {
   if (resizing === enabled) return;
   resizing = enabled;
+  resetResize();
   $("resize").setAttribute("aria-pressed", enabled);
   $("resize").querySelector("span").textContent = "";
   stageChanged();
@@ -357,17 +365,27 @@ $("resize").onclick = () => {
 
 function stageChanged() {
   fit();
-  clearTimeout(resizeTimer);
-  if (!resizing) return;
-  resizeTimer = setTimeout(() => {
-    if (!resizing || !controlling()) return;
-    const {width, height} = stagePixels();
-    const limit = +$("quality").value;
-    // Avoid downsampling on the host as well as scaling again in the browser.
-    const scale = Math.min(1, limit / height, limit * 16 / (9 * width));
-    const w = Math.floor(width * scale / 2) * 2, h = Math.floor(height * scale / 2) * 2;
-    if (w >= 64 && h >= 64) send(JSON.stringify(["resize", w, h]));
-  }, 200);
+  if (!resizing || !controlling() || resizeTimer != null) return;
+  // Send the first change immediately. While dragging, bound how often the
+  // host has to reopen the encoder and always sample the latest dimensions.
+  const delay = lastResize + 120 - performance.now();
+  if (delay > 0) resizeTimer = stageWindow.setTimeout(resizeHost, delay);
+  else resizeHost();
+}
+
+function resizeHost() {
+  resizeTimer = null;
+  if (!resizing || !controlling()) return;
+  const {width, height} = stagePixels();
+  const limit = +$("quality").value;
+  // Avoid downsampling on the host as well as scaling again in the browser.
+  const scale = Math.min(1, limit / height, limit * 16 / (9 * width));
+  const w = Math.floor(width * scale / 2) * 2, h = Math.floor(height * scale / 2) * 2;
+  const request = JSON.stringify(["resize", w, h]);
+  if (w < 64 || h < 64 || request === lastSize) return;
+  lastSize = request;
+  lastResize = performance.now();
+  send(request);
 }
 
 function fit() {
@@ -384,11 +402,19 @@ function fit() {
   if (resizing) $("resize").querySelector("span").textContent = exact ? "1:1" : "Scaled";
   if (session?.pointer) renderCursor(session);
 }
-const stageObserver = new ResizeObserver(stageChanged);
-stageObserver.observe($("stage"), {box: "devicePixelContentBoxSize" in ResizeObserverEntry.prototype ?
-  "device-pixel-content-box" : "content-box"});
-// Zoom can change CSS dimensions without changing the device pixel count.
-window.addEventListener("resize", fit);
+// A ResizeObserver belongs to its original window even after the stage moves
+// to Picture-in-Picture. Keep observation and timers in the visible window.
+function observeStage() {
+  resetResize();
+  stageObserver?.disconnect();
+  stageWindow?.removeEventListener("resize", stageChanged);
+  stageWindow = $("stage").ownerDocument.defaultView;
+  stageObserver = new stageWindow.ResizeObserver(stageChanged);
+  stageObserver.observe($("stage"), {box: "devicePixelContentBoxSize" in stageWindow.ResizeObserverEntry.prototype ?
+    "device-pixel-content-box" : "content-box"});
+  stageWindow.addEventListener("resize", stageChanged);
+}
+observeStage();
 
 // In Auto only the image comes from X11. Keep its original pixel size and
 // move the hotspot with the browser pointer, without a network round trip.
@@ -791,13 +817,57 @@ $("fullscreen").onclick = async () => {
 let detached = null;
 const viewer = $("viewer");
 const toolbarTab = $("toolbar-tab");
+// Save a fraction of the available travel so both ends stay reachable at any width.
+let tabPosition = .5, tabDrag = null, tabMoved = false;
+function positionTab(position) {
+  tabPosition = Math.max(0, Math.min(1, position));
+  toolbarTab.style.setProperty("--tab-position", tabPosition * 100 + "%");
+}
+function saveTabPosition() {
+  try { localStorage.setItem("xshare-tab-position", tabPosition); } catch { /* Optional preference. */ }
+}
+try {
+  const saved = localStorage.getItem("xshare-tab-position");
+  if (saved !== null && Number.isFinite(+saved)) positionTab(+saved);
+} catch { /* Keep the centered default. */ }
+
+toolbarTab.onpointerdown = event => {
+  if (!event.isPrimary || event.button !== 0) return;
+  toolbarTab.setPointerCapture(event.pointerId);
+  tabDrag = {id:event.pointerId, x:event.clientX, position:tabPosition};
+  tabMoved = false;
+};
+toolbarTab.onpointermove = event => {
+  if (event.pointerId !== tabDrag?.id) return;
+  const delta = event.clientX - tabDrag.x;
+  if (!tabMoved && Math.abs(delta) < 4) return;
+  tabMoved = true;
+  const travel = viewer.clientWidth - toolbarTab.offsetWidth;
+  if (travel > 0) positionTab(tabDrag.position + delta / travel);
+};
+toolbarTab.onlostpointercapture = event => {
+  if (event.pointerId !== tabDrag?.id) return;
+  tabDrag = null;
+  if (tabMoved) {
+    saveTabPosition();
+    if (controlling()) focusKeyboard();
+  }
+};
+toolbarTab.onkeydown = event => {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  positionTab(tabPosition + (event.key === "ArrowLeft" ? -.05 : .05));
+  saveTabPosition();
+};
 function showControls(open) {
   $("bar").hidden = $("info").hidden = !open;
   toolbarTab.setAttribute("aria-expanded", open);
-  toolbarTab.title = open ? "Hide controls" : "Show controls";
-  toolbarTab.setAttribute("aria-label", toolbarTab.title);
+  const label = open ? "Hide controls" : "Show controls";
+  toolbarTab.setAttribute("aria-label", label);
+  toolbarTab.title = label + " · Drag left or right to move";
 }
-toolbarTab.onclick = () => {
+toolbarTab.onclick = event => {
+  if (event.detail && tabMoved) return; // A drag also generates a pointer click.
   showControls($("bar").hidden);
   if ($("bar").hidden && controlling()) focusKeyboard();
 };
@@ -825,7 +895,7 @@ function moveViewer(doc) {
   }
   doc.body.append(viewer);
   compactMode();
-  stageChanged();
+  observeStage();
   if (controlling()) focusKeyboard();
 }
 function attachViewer() {
@@ -851,16 +921,23 @@ $("detach").onclick = async () => {
       win.opener = null;
       win.sessionStorage.removeItem("xshare");
     }
-    if (current !== session || detached) return win.close();
+    // Measure the styled stage on the first observation. An unstyled popup
+    // would send a spurious intermediate size to the host.
+    const sheet = document.querySelector('link[rel="stylesheet"]').cloneNode();
+    await new Promise((resolve, reject) => {
+      sheet.onload = resolve;
+      sheet.onerror = reject;
+      win.addEventListener("pagehide", reject, {once:true});
+      win.document.head.append(sheet);
+    });
+    if (current !== session || detached || win.closed) return win.close();
     closeChooser();
-    win.document.head.append(document.querySelector('link[rel="stylesheet"]').cloneNode());
     win.document.body.append(document.querySelector(".symbols").cloneNode(true));
     win.document.title = $("detached-name").textContent = selected.name;
     win.addEventListener("pagehide", () => {
       if (win === detached) attachViewer();
     }, {once:true});
     win.addEventListener("blur", releaseInputs);
-    win.addEventListener("resize", fit);
     detached = win;
     $("detached").hidden = false;
     moveViewer(win.document);

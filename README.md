@@ -32,7 +32,7 @@ Open the private link printed in the terminal. The launcher builds the native he
 
 ### Fitting a window
 
-By default the browser scales the video to fit and preserves the source's proportions. For a single window, **Auto-resize** asks X11 to match the available viewer area after you finish resizing the browser. It accounts for zoom and display density. The encoder uses even dimensions, so an odd spare pixel may remain at the edge. Monitors always keep their desktop resolution.
+By default the browser scales the video to fit and preserves the source's proportions. For a single window, **Auto-resize** asks X11 to match the available viewer area as you resize the browser or detached window. It accounts for zoom and display density. The encoder uses even dimensions, so an odd spare pixel may remain at the edge. Monitors always keep their desktop resolution.
 
 **Scaled** means the video still needs scaling. Choose a higher maximum resolution if the viewer exceeds the current limit. For example, 1080p allows up to 1920 × 1080 physical pixels. Changing resolution starts a new stream, so enable Control and Auto-resize again. Maximized, fixed-size or tiled windows can ignore resize requests. Terminals may round to whole character cells. Menus can temporarily expand the capture area.
 
@@ -44,7 +44,7 @@ Open Xshare over trusted HTTPS or on a loopback address, including through an SS
 
 **Detach** uses Chrome's Document Picture-in-Picture window when available. Other browsers can open a separate pop-up. Keep the original page open. Close the floating window or choose **Bring back here** on the original page to return without reconnecting. The browser controls the outer window frame and may show the site address.
 
-In an installed app, a detached window or full screen, click the small arrow tab at the top center to open the toolbar. It stays open until you click the tab again. All controls are at the top. The bottom strip shows the control mode, cursor details and stream statistics. Both overlay the video without resizing the host window.
+In an installed app, a detached window or full screen, click the small arrow tab at the top to open or close the toolbar. Drag the tab left or right to move it out of the way, or use the arrow keys while the tab has focus. The browser remembers the position. All controls are at the top. The bottom strip shows the control mode, cursor details and stream statistics. Both overlay the video without resizing the host window.
 
 ### Clipboard
 

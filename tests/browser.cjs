@@ -150,6 +150,10 @@ async function keyboardTest(page, url) {
     await page.waitForSelector("#grid img:not([hidden])");
     await wait(450);
     await shot("picker");
+    const sizes = [];
+    page.on("websocket", ws => ws.on("framesent", ({payload}) => {
+      if (typeof payload === "string" && payload.startsWith('["resize",')) sizes.push(JSON.parse(payload));
+    }));
     await page.getByText("Violet canvas", {exact:true}).click();
     const color = rgb => page.waitForFunction(([r,g,b]) => {
       const c = document.getElementById("screen");
@@ -210,7 +214,7 @@ async function keyboardTest(page, url) {
     await page.waitForFunction(() => document.getElementById("screen").width === 642);
     await color([16,128,240]);
     await page.click("#resize");
-    const exact = () => page.waitForFunction(() => {
+    const exact = (target = page) => target.waitForFunction(() => {
       const {width, top, bottom} = document.getElementById("stage").getBoundingClientRect();
       const canvas = document.getElementById("screen");
       const height = Math.round(bottom * devicePixelRatio) - Math.round(top * devicePixelRatio);
@@ -230,30 +234,63 @@ async function keyboardTest(page, url) {
     assert.equal(await page.locator("#screen").evaluate(el => el.width), 1068);
     await cdp.send("Emulation.clearDeviceMetricsOverride");
     await page.setViewportSize({width:1250,height:800});
-    await page.click("#detach");
+    const [pip] = await Promise.all([page.context().waitForEvent("page"), page.click("#detach")]);
+    pip.setDefaultTimeout(7500);
     await page.waitForSelector("#detached");
-    await page.waitForFunction(() => detached.document.querySelector("#resize span").textContent === "1:1");
-    assert(await page.evaluate(() => detached.document.getElementById("viewer").classList.contains("compact")));
-    const detachedTab = () => page.evaluate(() => {
-      const doc = detached.document;
-      doc.getElementById("toolbar-tab").click();
-      return doc.getElementById("stage").clientHeight;
-    });
-    const height = await page.evaluate(() => {
-      const doc = detached.document;
-      if (!doc.getElementById("bar").hidden) throw new Error("Toolbar should start closed");
-      return doc.getElementById("stage").clientHeight;
-    });
-    assert.equal(await detachedTab(), height);
+    await pip.waitForSelector("#viewer.compact");
+    await exact(pip);
+    // Keep changing size without a pause. The host should get intermediate
+    // updates as well as the final size, even in a different document.
+    sizes.length = 0;
+    for (let i=0; i<12; ++i) {
+      await pip.setViewportSize({width:990-i*10, height:710-i*10});
+      await wait(35);
+    }
+    assert(sizes.length >= 2, "No live updates during resize");
+    await exact(pip);
+    assert.deepEqual(sizes.at(-1), ["resize",880,600]);
+    // A layout-only change also has to reach the new window's observer.
+    await pip.locator("#viewer").evaluate(el => el.style.height = "530px");
+    await exact(pip);
+    await pip.locator("#viewer").evaluate(el => el.style.height = "");
+    await exact(pip);
+    const tab = pip.locator("#toolbar-tab");
+    const drag = async x => {
+      const rect = await tab.boundingBox();
+      await pip.mouse.move(rect.x + rect.width/2, rect.y + 10);
+      await pip.mouse.down();
+      await pip.mouse.move(x, rect.y + 45, {steps:6});
+      await pip.mouse.up();
+      return tab.boundingBox();
+    };
+    const beforeDrag = sizes.length;
+    assert.equal((await drag(1)).x, 0);
+    assert(await pip.isHidden("#bar"));
+    await tab.click();
+    const right = await drag(879);
+    assert.equal(right.x + right.width, 880);
     await wait(2600);
-    assert(await page.evaluate(() => !!detached.document.getElementById("clipboard").offsetWidth));
-    assert.equal(await detachedTab(), height);
+    assert(await pip.isVisible("#bar #clipboard"));
+    await tab.press("ArrowLeft");
+    assert((await tab.boundingBox()).x < right.x);
+    await tab.click();
+    assert(await pip.isHidden("#bar"));
+    assert.equal(sizes.length, beforeDrag, "Moving or opening the tab changed the host size");
+    await pip.setViewportSize({width:640,height:480});
+    await exact(pip);
+    const moved = await tab.boundingBox();
+    assert(Math.abs(moved.x / (640 - moved.width) - .95) < .001);
+    console.log("Live detached resizing and movable toolbar tab OK");
     cmd("paint");
     await page.waitForFunction(() => {
       const pixels = detached.document.getElementById("screen").getContext("2d").getImageData(25,25,1,1);
       return pixels.data[0] > 200 && pixels.data[2] < 60;
     });
     await page.click("#return");
+    await exact();
+    await page.setViewportSize({width:1150,height:752});
+    await exact();
+    await page.setViewportSize({width:1250,height:800});
     await exact();
     await page.click("#resize");
     await color([241,187,19]);

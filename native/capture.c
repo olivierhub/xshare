@@ -148,8 +148,8 @@ static XImage *shared_image;
 static Pixmap pixmap;
 static int border, main_width, main_height;
 
-static void close_source(void) {
-    close_video();
+static void close_source(bool resizing) {
+    close_video(resizing);
     if (shared_image) {
         XShmDetach(d, &shm);
         XDestroyImage(shared_image);
@@ -377,7 +377,7 @@ static int stream(Source *s, Atom output, int fps, int limit, const char *codec,
             }
             if (e.type == UnmapNotify && e.xunmap.window == s->win && !paused) {
                 release_inputs(d);
-                close_source();
+                close_source(false);
                 paused = true;
                 deferred = false;
                 cursor.visible = false;
@@ -424,7 +424,7 @@ static int stream(Source *s, Atom output, int fps, int limit, const char *codec,
                     continue;
                 deferred = false;
                 if (reset) {
-                    close_source();
+                    close_source(true);
                     if (!prepare(s))
                         return 1;
                     reset = false;
@@ -505,7 +505,7 @@ int main(int argc, char **argv) {
     }
     int result = stream(&source, output, fps, height, argv[4], cursor, metrics);
     release_inputs(d);
-    close_source();
+    close_source(false);
     XCloseDisplay(d);
     return result;
 }

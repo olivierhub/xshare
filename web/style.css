@@ -136,11 +136,13 @@ option {background: var(--surface)}
 #viewer.compact #controls {top: 0}
 #viewer.compact #info {bottom: 0; z-index: 3; pointer-events: none}
 #toolbar-tab {
-  position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+  --tab-position: 50%;
+  position: absolute; top: 100%; left: var(--tab-position); transform: translateX(calc(0% - var(--tab-position)));
   width: 56px; height: 23px; padding: 0; background: #211f32f5; color: #d3caff;
   border: 1px solid #8277b5; border-top: none; border-radius: 0 0 11px 11px;
-  box-shadow: 0 2px 6px #0005; touch-action: manipulation;
+  box-shadow: 0 2px 6px #0005; max-width: 100%; touch-action: none; user-select: none; cursor: grab;
 }
+#toolbar-tab:active {cursor: grabbing}
 #toolbar-tab:hover, #toolbar-tab:focus-visible {background: #403668; color: white}
 #toolbar-tab[aria-expanded=true] svg {transform: rotate(180deg)}
 #toolbar-tab svg {width: 22px; height: 22px; stroke-width: 2.25}
