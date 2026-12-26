@@ -151,6 +151,12 @@ static void state_changed(void *data, enum pw_stream_state old, enum pw_stream_s
     struct output *output = data;
     (void)old;
     (void)error;
+    // PipeWire also emits ERROR for a rejected link without changing the
+    // stream's state. A reader requesting a stale format must not stop
+    // existing readers, the other camera node or the V4L2 outputs.
+    if (camera && state == PW_STREAM_STATE_ERROR && output->stream &&
+        pw_stream_get_state(output->stream, NULL) >= PW_STREAM_STATE_PAUSED)
+        return;
     output->state = state;
     if (!camera && state != PW_STREAM_STATE_STREAMING)
         available = 0;

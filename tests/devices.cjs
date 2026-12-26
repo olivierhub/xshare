@@ -143,6 +143,15 @@ async function expectNodes(...names) {
     await pip.keyboard.press("Escape");
     assert.deepEqual(await page.evaluate(() => configs.map(c => [c.width,c.height,c.framerate,c.bitrate])),
       [[640,480,15,800000],[1280,720,30,3000000],[1280,720,30,500000]]);
+    // OBS's camera portal reconnects by node ID with its saved resolution.
+    // Directly target the node so PipeWire actually attempts the bad link.
+    for (const name of ["xshare.video", "xshare.camera"]) {
+      const source = sources().find(p => p["node.name"] === name);
+      await assert.rejects(read("gst-launch-1.0", ["-q", "pipewiresrc", "path="+source["object.id"],
+        "num-buffers=1", "!", "video/x-raw,format=BGRA,width=640,height=480", "!", "fakesink"],
+        {timeout:5000, env:{...process.env, LC_ALL:"C"}}), err => /no more input formats/.test(err.stderr));
+      assert.equal(sources().find(p => p["node.name"] === name)?.["object.serial"], source["object.serial"]);
+    }
     assert.equal(sources().find(p => p["node.name"] === "xshare.camera")["object.serial"], serial);
     await Promise.all([frames("video", "BGRA", 1280,720,30), frames("camera", "YUY2", 1280,720,30),
       ...cards.map(card => frames(card.path, "YUY2", 1280,720,30))]);
@@ -153,7 +162,7 @@ async function expectNodes(...names) {
     assert(await page.evaluate(() => tracks.length === 3 && tracks.every(t => t.readyState === "ended")));
     await page.click("#return");
     assert.equal(await page.evaluate(() => localStorage.getItem("xshare-camera-bitrate")), "500");
-    console.log("Detached 720p, live bitrate change and saved preferences OK");
+    console.log("Detached 720p, live bitrate, rejected 480p links and saved preferences OK");
     // Permission may arrive after the user cancels or changes sources.
     await page.evaluate(() => {
       const gum = navigator.mediaDevices.getUserMedia;

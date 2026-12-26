@@ -136,6 +136,8 @@ For sound, add **Audio Input Capture (PulseAudio)** and select **Xshare Micropho
 
 You can start OBS before or after Xshare. Enable camera sharing for the first selection. The PipeWire outputs disappear when you stop sharing or release **Control**. To resume, turn on **Control** and the camera again. OBS can reconnect to the saved name without a manual link. OBS may continue displaying the last frame while disconnected.
 
+After changing resolution, a saved OBS source may still request the previous size. If OBS logs `no more input formats`, reopen that source's properties and select the current format. For the beta camera source, choose **Xshare Camera**. Reserve **Xshare Video** for the **PipeWire Video** plugin. A rejected connection leaves the other camera outputs running.
+
 If the beta list stays empty, check the OBS log for `[camera-portal]` messages. A portal can report that a camera exists even if OBS was denied access. Removing a stored denial allows a new prompt. Look for it on the host desktop when starting OBS, as it can appear outside the shared window. For a portal startup failure, check `systemctl --user status xdg-desktop-portal.service`. On LXDE the portal may require an active `graphical-session.target`.
 
 On Fedora, a blank application ID in `flatpak permissions devices camera` can apply to multiple unidentified desktop apps. To request permission specifically for the Fedora OBS package, close OBS, run `systemd-run --user --scope --unit=app-com.obsproject.Studio-$$.scope /usr/bin/obs` in a host terminal and look for **Allow OBS Studio to Use the Camera?** This uses the installed desktop ID and leaves the shared permission alone.
