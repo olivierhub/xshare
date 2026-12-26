@@ -143,6 +143,20 @@
           <select id="keyboard" title="Keyboard mapping" aria-label="Keyboard mapping" hidden>
             <option value="typed">Client layout</option><option value="physical">Physical keys</option>
           </select>
+          <select id="send-keys" title="Send a shortcut directly to the host" aria-label="Send keys to host">
+            <option value="" disabled selected>Send keys</option>
+            <option value="Escape">Esc</option>
+            <option value="AltLeft Tab">Alt+Tab</option>
+            <option value="AltLeft ShiftLeft Tab">Alt+Shift+Tab</option>
+            <option value="ControlLeft Tab">Ctrl+Tab</option>
+            <option value="ControlLeft ShiftLeft Tab">Ctrl+Shift+Tab</option>
+            <option value="ControlLeft KeyL">Ctrl+L</option>
+            <option value="ControlLeft KeyT">Ctrl+T</option>
+            <option value="ControlLeft KeyW">Ctrl+W</option>
+            <option value="F11">F11</option>
+            <option value="AltLeft F4">Alt+F4</option>
+          </select>
+          <button id="lock-keys" aria-pressed="false" title="Forward browser shortcuts in full screen. Hold Esc to exit." hidden>Lock keys</button>
           <label id="cursor-controls">Cursor
             <select id="cursor-mode" aria-label="Cursor mode">
               <option value="auto" title="Follow your mouse with the app's cursor, using an arrow if it disappears">Auto</option>

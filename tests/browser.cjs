@@ -166,6 +166,8 @@ async function keyboardTest(page, url) {
     await wait(1100);
     console.log("Covered window changed color,",await page.textContent("#stats"));
     await shot("viewer");
+    assert(await page.isHidden("#send-keys"));
+    assert(await page.isHidden("#lock-keys"));
     assert(await page.isHidden("#hud"));
     await page.click("#hud-btn");
     await page.waitForSelector("#hud");
@@ -185,7 +187,7 @@ async function keyboardTest(page, url) {
     assert(await page.isHidden("#hud"));
     await page.click("#control");
     assert.equal(await page.locator("#info :is(button,input,select)").count(), 0);
-    for (const id of ["resize","clipboard","sound","cursor-mode","keyboard","hud-btn"])
+    for (const id of ["resize","clipboard","sound","cursor-mode","keyboard","send-keys","hud-btn"])
       assert(await page.isVisible("#bar #" + id));
     await wait(250);
     await page.click("#screen");
@@ -195,6 +197,40 @@ async function keyboardTest(page, url) {
     await page.keyboard.press("a");
     await color([16,128,240]);
     console.log("Click and key OK");
+    await page.selectOption("#send-keys", "Escape");
+    await color([220,41,193]);
+    assert.equal(await page.inputValue("#send-keys"), "");
+    await page.keyboard.press("a");
+    await color([16,128,240]);
+    await page.click("#fullscreen");
+    await page.waitForSelector("#toolbar-tab");
+    await page.click("#toolbar-tab");
+    await page.click("#lock-keys");
+    await page.waitForSelector("#lock-keys[aria-pressed=true]");
+    await page.keyboard.press("Escape");
+    await color([220,41,193]);
+    assert(await page.evaluate(() => !!document.fullscreenElement));
+    await page.click("#control");
+    assert.equal(await page.getAttribute("#lock-keys", "aria-pressed"), "false");
+    await page.click("#control");
+    await page.evaluate(() => {
+      navigator.keyboard.lock = async () => {
+        delete navigator.keyboard.lock;
+        throw new DOMException("Permission denied", "NotAllowedError");
+      };
+    });
+    await page.click("#lock-keys");
+    await page.waitForFunction(() => document.getElementById("notice").textContent.includes("Use Send keys"));
+    assert.equal(await page.getAttribute("#lock-keys", "aria-pressed"), "false");
+    await page.click("#lock-keys");
+    await page.waitForSelector("#lock-keys[aria-pressed=true]");
+    await page.click("#fullscreen");
+    await page.waitForFunction(() => !document.fullscreenElement);
+    await page.waitForSelector("#lock-keys", {state:"hidden"});
+    assert.equal(await page.getAttribute("#lock-keys", "aria-pressed"), "false");
+    await page.keyboard.press("a");
+    await color([16,128,240]);
+    console.log("Sending Escape and locking keys in full screen OK");
     cmd("popup");
     await page.waitForFunction(() => {
       const c = document.getElementById("screen");
@@ -271,6 +307,12 @@ async function keyboardTest(page, url) {
     assert.equal(right.x + right.width, 880);
     await wait(2600);
     assert(await pip.isVisible("#bar #clipboard"));
+    assert(await pip.isHidden("#lock-keys"));
+    await pip.selectOption("#send-keys", "Escape");
+    await page.waitForFunction(() => {
+      const pixels = detached.document.getElementById("screen").getContext("2d").getImageData(25,25,1,1).data;
+      return pixels[0] > 193 && pixels[1] < 65 && pixels[2] > 168;
+    });
     await tab.press("ArrowLeft");
     assert((await tab.boundingBox()).x < right.x);
     await tab.click();
@@ -355,6 +397,15 @@ async function keyboardTest(page, url) {
     await page.waitForSelector("#screen");
     await page.click("#control");
     assert(await page.isHidden("#resize"));
+    const activeWindow = () => execFileSync("xprop", ["-root", "_NET_ACTIVE_WINDOW"], {encoding:"utf8"}).trim();
+    const first = activeWindow();
+    await page.selectOption("#send-keys", "AltLeft Tab");
+    await wait(450);
+    assert.notEqual(activeWindow(), first, "Alt+Tab did not switch host windows");
+    await page.selectOption("#send-keys", "AltLeft ShiftLeft Tab");
+    await wait(450);
+    assert.equal(activeWindow(), first, "Alt+Shift+Tab did not switch back");
+    console.log("Host window switching through Send keys OK");
     await page.click("#apps-btn");
     await page.click("#pick-btn");
     await page.keyboard.press("Escape");

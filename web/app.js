@@ -285,6 +285,7 @@ function setControl(value) {
   $("input-tools").hidden = $("cursor-info").hidden = !active;
   $("resize").hidden = !active || !supportsResize || selected.kind !== "window";
   if (!active) {
+    unlockKeys();
     setResize(false);
     for (const device of sharing.values()) stopDevice(device);
   }
@@ -1054,6 +1055,8 @@ toolbarTab.onclick = event => {
 };
 function compactMode() {
   const full = !!document.fullscreenElement;
+  if (!full) unlockKeys();
+  $("lock-keys").hidden = !full || !navigator.keyboard?.lock;
   const compact = full || !!detached || matchMedia("(display-mode: standalone)").matches;
   viewer.classList.toggle("compact", compact);
   toolbarTab.hidden = !compact;
@@ -1303,6 +1306,54 @@ function releaseInputs() {
   resetKeyboard();
   send("release");
 }
+// Send complete chords through the same focus-checked path as physical keys.
+// This also works when ChromeOS never delivers the keydown to the page.
+$("send-keys").onchange = event => {
+  const menu = event.currentTarget, value = menu.value;
+  menu.selectedIndex = 0;
+  if (!value || !controlling()) return;
+  releaseInputs();
+  const codes = value.split(" ");
+  for (const code of codes) {
+    const key = ["key", code, true];
+    if (typedKeys && code.startsWith("Key")) key.push(code.slice(3).toLowerCase());
+    send(JSON.stringify(key));
+  }
+  for (const code of codes.reverse()) send(JSON.stringify(["key", code, false]));
+  focusKeyboard();
+};
+
+// Keyboard Lock is opt-in and only lasts for this full-screen control session.
+let keyLock = null;
+const lockNotice = "Keyboard locked. Hold Esc to leave full screen.";
+function unlockKeys() {
+  if (!keyLock) return;
+  keyLock = null;
+  navigator.keyboard.unlock();
+  $("lock-keys").disabled = false;
+  $("lock-keys").setAttribute("aria-pressed", false);
+  $("lock-keys").textContent = "Lock keys";
+  if ($("notice").textContent === lockNotice) $("notice").hidden = true;
+}
+$("lock-keys").onclick = async () => {
+  if (!controlling() || document.fullscreenElement !== viewer) return;
+  focusKeyboard();
+  if (keyLock) return unlockKeys();
+  const request = keyLock = {};
+  $("lock-keys").disabled = true;
+  try {
+    await navigator.keyboard.lock();
+    if (keyLock !== request) return;
+    $("lock-keys").disabled = false;
+    $("lock-keys").setAttribute("aria-pressed", true);
+    $("lock-keys").textContent = "Unlock keys";
+    notice(lockNotice);
+  } catch {
+    if (keyLock !== request) return;
+    unlockKeys();
+    notice("Keyboard lock unavailable. Use Send keys instead.");
+  }
+};
 function forwardModifiers() {
   for (const code of modifiers) {
     if (forwarded.has(code)) continue;

@@ -113,6 +113,7 @@ summary span {margin-left: 5px}
 #toolbar-tab.sharing::after {content: ""; position: absolute; right: 6px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: #ff7272}
 #cursor-controls {display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 13px}
 #cursor-mode {color: var(--text)}
+#send-keys {width: 100px; border: 1px solid var(--line); color: var(--dim)}
 select {padding: 0 7px; font-size: 13px}
 option {background: var(--surface)}
 #stage {flex: 1; min-height: 0; overflow: hidden; background: #060709; display: grid; place-items: center; position: relative}

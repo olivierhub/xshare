@@ -1,6 +1,7 @@
 #include "input.h"
 #include "clipboard.h"
 #include "popups.h"
+#include "timing.h"
 #include "video.h"
 #include "keyboard.h"
 #include <X11/extensions/XTest.h>
@@ -80,9 +81,15 @@ static void request_focus(Source *s) {
 }
 
 static void key_event(Source *s, KeyCode code, bool down, unsigned character) {
+    enum { TAB = 23, ALT_LEFT = 64 };
+    static int64_t tab_release;
     if (!down) {
-        if (keys[code])
-            XTestFakeKeyEvent(s->d, keys[code], False, 0);
+        if (keys[code]) {
+            // Openbox needs time to grab the keyboard before Alt is released.
+            // Menu shortcuts and batched keystrokes can arrive in one read.
+            int64_t delay = code == TAB && keys[ALT_LEFT] ? tab_release - now_ms() : 0;
+            XTestFakeKeyEvent(s->d, keys[code], False, delay > 0 ? delay : 0);
+        }
         keys[code] = 0;
     } else if (!focused(s)) {
         release_inputs(s->d);
@@ -93,6 +100,8 @@ static void key_event(Source *s, KeyCode code, bool down, unsigned character) {
         else {
             XTestFakeKeyEvent(s->d, code, True, 0);
             keys[code] = code;
+            if (code == TAB)
+                tab_release = now_ms() + 50;
         }
     }
 }

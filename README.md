@@ -29,7 +29,15 @@ Open the private link printed in the terminal. The launcher builds the native he
 - Click **App sound** to hear the selected application, or **Desktop sound** while sharing a monitor. Sound starts off. Click the button again to stop listening.
 - For calls, turn on **Control**, then click the [microphone or camera](#client-microphone-and-camera) in the top toolbar. Choose **Xshare Microphone** or **Xshare Camera** in the host app.
 - Choose a maximum resolution and frame rate. The default is 1080p at up to 30 fps. Changing either restarts capture in view-only mode. The stream preserves aspect ratio, so portrait and ultrawide sources may use fewer pixels. Static sources can show 0 fps while connected.
-- Use **Sources** to switch, or **Esc** to leave full screen. Disconnect in the picker to forget the key in this browser tab.
+- Use **Sources** to switch, or **Esc** to leave full screen (hold it when keys are locked). Disconnect in the picker to forget the key in this browser tab.
+
+### Sending browser and desktop shortcuts
+
+With **Control** on, use **Send keys** in the top toolbar to send **Esc**, **Alt+Tab**, **Ctrl+Tab** and other shortcuts directly to the host. This works in the browser, installed app and detached window, even if the client OS reserves the physical shortcut.
+
+To switch host windows with **Alt+Tab**, share a **Display**. A single-window stream stays on the selected window after another app takes focus. Use **Sources** to change which window you see.
+
+For repeated shortcuts in Chrome, enter **Full screen** using Xshare's button, open the top tab and click **Lock keys**. Allow keyboard access if prompted. Tap **Esc** to send it to the app. Hold **Esc** to leave full screen. **Unlock keys**, leaving full screen or turning off **Control** releases the lock. The [Keyboard Lock API](https://developer.chrome.com/docs/capabilities/web-apis/keyboard-lock) only captures keys the client OS makes available. Use **Send keys** for any others.
 
 ### Fitting a window
 
@@ -83,6 +91,7 @@ The host needs PipeWire and a session manager such as WirePlumber. The microphon
 
 - **Google Meet in Chrome** — Choose the Xshare devices in Meet's **Settings → Audio** and **Settings → Video**. If the camera is missing, fully quit Chrome on the **Linux host**, launch it with `google-chrome --enable-features=WebRtcPipeWireCamera` and grant desktop camera access. The client Chromebook needs no launch flags.
 - **OBS Studio** — Add **Audio Input Capture (PulseAudio)** and select **Xshare Microphone**. With the OBS PipeWire Video plugin installed (`obs-studio-plugin-pwvideo` on Fedora), add **PipeWire Video** and choose **xshare.camera** as the source. Enable sharing before opening the source lists.
+- **OBS Video Capture Device (PipeWire) (BETA)** — This alternative uses the desktop camera portal. Allow camera access on the host, select **Xshare Camera** and choose **640×480, 15 FPS, YUYV422** under **Video Format**. If the device list stays empty, check `systemctl --user status xdg-desktop-portal.service`. On LXDE the portal may require an active `graphical-session.target`. Restart OBS after fixing a failed portal connection. The **PipeWire Video** plugin can work without that portal.
 
 ### Reading the HUD
 
@@ -211,4 +220,4 @@ tests/audio.sh
 tests/audio.sh devices
 ```
 
-The checks run on isolated Xvfb displays. The first command needs Xvfb, xauth, Openbox, xrandr, OpenSSL, Python Tk and Pillow. It tests authorization, view-only restrictions, capture under occlusion, HTTPS and two 4K monitors. The browser test additionally needs Node.js, xterm, setxkbmap, xinput, xkbcomp, the Playwright module (`npm install --no-save playwright`) and Chrome (override the path with `CHROME`). It covers an actual browser window, focus, clicks, typing, live video, resizing, restore, source switching and closure. A second Xvfb runs a French Linux Chrome client for the dead key and AltGr tests. Windows-style AltGr events are simulated.
+The checks run on isolated Xvfb displays. The first command needs Xvfb, xauth, Openbox, xrandr, OpenSSL, Python Tk and Pillow. It tests authorization, view-only restrictions, capture under occlusion, HTTPS and two 4K monitors. The browser test additionally needs Node.js, xterm, xprop, setxkbmap, xinput, xkbcomp, the Playwright module (`npm install --no-save playwright`) and Chrome (override the path with `CHROME`). It covers an actual browser window, focus, clicks, typing, live video, resizing, restore, source switching and closure. A second Xvfb runs a French Linux Chrome client for the dead key and AltGr tests. Windows-style AltGr events are simulated.
