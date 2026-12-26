@@ -329,7 +329,7 @@ function cleanup() {
   session = null;
   clearInterval(old.timer);
   old.paintWindow?.cancelAnimationFrame(old.repaint);
-  if (old.decoder && old.decoder.state !== "closed") old.decoder.close();
+  resetDecoder(old);
   old.ws.close();
 }
 // Measure the stage, never the canvas. A new frame or a protruding menu must
@@ -530,8 +530,10 @@ function paint(s, frame) {
         s.repaint = s.paintWindow.requestAnimationFrame(() => { s.repaint = 0; s.frames++; });
       }
     }
-    send("ack");
-  } finally { frame.close(); }
+  } finally {
+    frame.close();
+    if (s === session) send("ack");
+  }
 }
 
 function stats(s) {
@@ -684,10 +686,58 @@ function codecName(data) {
   }
   return "avc1.64002a";
 }
+
+// Capture stops after three unacknowledged pictures. Account for discarded
+// frames too, including those abandoned when a resize replaces the decoder.
+function discardFrames(s, count) {
+  s.replaced += count;
+  for (let i = 0; i < count; ++i) send("ack");
+}
+function resetDecoder(s) {
+  s.decodeWindow?.clearTimeout(s.decodeTimer);
+  const decoder = s.decoder;
+  s.decoder = null;
+  if (decoder && decoder.state !== "closed") decoder.close();
+  if (s === session) discardFrames(s, s.decoding.length);
+  s.decoding = [];
+}
+function recoverVideo(s) {
+  if (s !== session || s.jpeg) return;
+  // Retry on a fresh keyframe, then fall back without replacing the socket,
+  // losing control or interrupting playback. Request before returning credits.
+  if (s.softwareDecode) {
+    s.jpeg = true;
+    send("video-jpeg");
+    notice("H.264 decoding stopped. Using JPEG.");
+  } else {
+    s.softwareDecode = true;
+    send("video-refresh");
+  }
+  resetDecoder(s);
+}
+function watchDecoder(s) {
+  s.decodeWindow?.clearTimeout(s.decodeTimer);
+  // A static desktop may legitimately send nothing for hours. Start the
+  // timeout only when the browser has actually accepted an encoded frame.
+  if (!s.decoding.length) return;
+  s.decodeWindow = stageWindow;
+  s.decodeTimer = stageWindow.setTimeout(() => recoverVideo(s), 1500);
+}
+function decoded(s, decoder, frame) {
+  if (s !== session || decoder !== s.decoder) return frame.close();
+  // Both encoders disable B frames, so earlier timestamps have been skipped.
+  const skipped = s.decoding.indexOf(frame.timestamp);
+  if (skipped < 0) return frame.close();
+  s.decoding.splice(0, skipped + 1);
+  discardFrames(s, skipped);
+  watchDecoder(s);
+  paint(s, frame);
+}
 function decode(s, bytes) {
   const tag = bytes[0], data = bytes.subarray(1);
   s.paused = false;
   if ((tag & 127) === 3) {
+    if (s.decoder) resetDecoder(s);
     s.codec = "JPEG";
     s.queue = s.queue.then(async () => {
       if (s !== session) return;
@@ -695,28 +745,34 @@ function decode(s, bytes) {
     }).catch(() => { if (s === session) s.ws.close(); });
     return;
   }
+  const keyframe = !!(tag & 128);
+  if (s.jpeg || (!keyframe && !s.decoder)) return discardFrames(s, 1);
   s.codec = (tag & 127) === 1 ? "H.264 / NVENC" : "H.264 / CPU";
-  const fallback = () => {
-    if (s !== session) return;
-    connect(true);
-    notice("H.264 unavailable in this browser. Using JPEG.");
-  };
+  s.timestamp = Math.max(s.timestamp + 1, Math.round(performance.now() * 1000));
+  s.decoding.push(s.timestamp);
   try {
     if (!s.decoder) {
-      s.decoder = new VideoDecoder({output: frame => paint(s, frame), error: fallback});
-      s.decoder.configure({codec: codecName(data), optimizeForLatency: true});
+      const decoder = new VideoDecoder({
+        output: frame => decoded(s, decoder, frame),
+        error: () => { if (s.decoder === decoder) recoverVideo(s); }
+      });
+      s.decoder = decoder;
+      decoder.configure({codec: codecName(data), optimizeForLatency: true,
+        hardwareAcceleration: s.softwareDecode ? "prefer-software" : "no-preference"});
     }
-    s.decoder.decode(new EncodedVideoChunk({type: tag & 128 ? "key" : "delta",
-      timestamp: Math.round(performance.now() * 1000), data}));
-  } catch { fallback(); }
+    s.decoder.decode(new EncodedVideoChunk({type: keyframe ? "key" : "delta",
+      timestamp: s.timestamp, data}));
+    if (s.decoding.length === 1) watchDecoder(s);
+  } catch { recoverVideo(s); }
 }
 
-function connect(jpeg = !("VideoDecoder" in window)) {
+function connect() {
   cleanup();
   message("Connecting…");
+  const jpeg = !("VideoDecoder" in window);
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/stream");
   const s = session = {ws, bytes: 0, frames: 0, skipped: 0, replaced: 0,
-    queue: Promise.resolve(), last: performance.now()};
+    jpeg, decoding: [], timestamp: 0, queue: Promise.resolve(), last: performance.now()};
   soundButton(false);
   for (const id of ["hud-source", "hud-rate", "hud-fps", "hud-drops", "hud-breakdown"]) $(id).textContent = "—";
   $("cursor-details").textContent = "No image";
@@ -738,12 +794,14 @@ function connect(jpeg = !("VideoDecoder" in window)) {
       else if (bytes[0] === 5) playAudio(s, event.data);
       else decode(s, bytes);
     }
+    else if (event.data === "video-reset") resetDecoder(s);
     else if (event.data.startsWith("skipped ")) s.skipped = Number(event.data.slice(8));
     else if (event.data === "clipboard-unavailable") notice("Could not transfer the clipboard. Use text or a PNG up to 32 MiB.");
     else if (event.data === "audio-unavailable") stopSound(s, "Cannot capture playback for this source.");
     else if (event.data.startsWith("audio-") && s.sound) soundButton(true, event.data === "audio-waiting");
     else if (event.data === "paused") {
       s.paused = true;
+      resetDecoder(s);
       stopSound(s);
       setControl(false);
       message("This window is minimized or on another workspace.", viewOnly ? "" : "Show on desktop");
@@ -896,6 +954,7 @@ function moveViewer(doc) {
   doc.body.append(viewer);
   compactMode();
   observeStage();
+  if (session?.decoding.length) watchDecoder(session);
   if (controlling()) focusKeyboard();
 }
 function attachViewer() {

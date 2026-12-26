@@ -115,9 +115,12 @@ static bool init_video(int width, int height, int fps, int limit, const char *co
     if (!preview && strcmp(codec, "jpeg") &&
         ((!strcmp(codec, "auto") && open_nvenc(w, h, fps)) || open_h264(X264, w, h, fps))) {
         pkt = av_packet_alloc();
-        if (!pkt)
+        // The next keyframe starts a new H.264 sequence. Unlike periodic
+        // keyframes it may have a different size, profile or level.
+        if (!pkt || (pts && !record(STATUS, "video-reset", 11)))
             return false;
     } else {
+        av_buffer_unref(&cuda);
         format = JPEG;
         jpeg = tjInitCompress();
         if (!jpeg)

@@ -232,7 +232,7 @@ static bool grab(Source *s, int fps, int limit, const char *codec) {
     return ok;
 }
 
-static bool commands(Source *s, int *pending, bool paused) {
+static bool commands(Source *s, int *pending, bool paused, bool *restart, const char **codec) {
     static char buf[16384];
     static size_t used, size, received;
     static unsigned char *payload;
@@ -282,6 +282,10 @@ static bool commands(Source *s, int *pending, bool paused) {
         } else if (!strcmp(line, "ack")) {
             if (*pending > 0)
                 --*pending;
+        } else if (!strcmp(line, "video-refresh") || !strcmp(line, "video-jpeg")) {
+            if (!strcmp(line, "video-jpeg"))
+                *codec = "jpeg";
+            *restart = true;
         } else if (!strcmp(line, "release")) {
             release_inputs(d);
         } else if (!paused) {
@@ -455,8 +459,18 @@ static int stream(Source *s, Atom output, int fps, int limit, const char *codec,
         }
         if (poll(fds, 2, timeout) < 0 && errno != EINTR)
             return 1;
-        if (fds[1].revents && !commands(s, &pending, paused))
-            break;
+        if (fds[1].revents) {
+            bool restart = false;
+            if (!commands(s, &pending, paused, &restart, &codec))
+                break;
+            if (restart) {
+                // Refresh even a static window. Outstanding frames still
+                // count until the viewer acknowledges each one.
+                dirty = reset = true;
+                if (!strcmp(codec, "jpeg") && fps > 15)
+                    fps = 15;
+            }
+        }
     }
     return 0;
 }

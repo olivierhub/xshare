@@ -281,6 +281,39 @@ async function keyboardTest(page, url) {
     const moved = await tab.boundingBox();
     assert(Math.abs(moved.x / (640 - moved.width) - .95) < .001);
     console.log("Live detached resizing and movable toolbar tab OK");
+    if (await page.evaluate(() => !!session.decoder)) {
+      // Simulate a platform decoder accepting frames but never calling
+      // output or error. Saturate all three credits on the real connection.
+      await page.evaluate(() => {
+        window.originalSocket = session.ws;
+        window.realDecode = VideoDecoder.prototype.decode;
+        window.dropped = 0;
+        window.stalledDecoder = null;
+        VideoDecoder.prototype.decode = function(chunk) {
+          if (!window.stalledDecoder && chunk.type === "key") window.stalledDecoder = this;
+          if (this === window.stalledDecoder) { ++window.dropped; return; }
+          return window.realDecode.call(this, chunk);
+        };
+      });
+      await pip.setViewportSize({width:714,height:504});
+      await page.waitForFunction(() => window.dropped > 0);
+      cmd("animate");
+      await page.waitForFunction(() => window.dropped === 3);
+      await exact(pip);
+      assert(await page.evaluate(() => session.softwareDecode && !session.jpeg &&
+        session.ws === window.originalSocket && controlling() && resizing));
+      // Repeat on a static source. The host must refresh it even when
+      // there is no further XDamage, this time using in-session JPEG.
+      await page.evaluate(() => window.stalledDecoder = null);
+      await pip.setViewportSize({width:690,height:492});
+      await exact(pip);
+      assert(await page.evaluate(() => {
+        VideoDecoder.prototype.decode = window.realDecode;
+        return session.codec === "JPEG" && session.ws === window.originalSocket &&
+          controlling() && resizing;
+      }));
+      console.log("Stalled decoder recovery, fresh keyframe and in-session JPEG fallback OK");
+    }
     cmd("paint");
     await page.waitForFunction(() => {
       const pixels = detached.document.getElementById("screen").getContext("2d").getImageData(25,25,1,1);

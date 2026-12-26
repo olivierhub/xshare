@@ -36,6 +36,8 @@ By default the browser scales the video to fit and preserves the source's propor
 
 **Scaled** means the video still needs scaling. Choose a higher maximum resolution if the viewer exceeds the current limit. For example, 1080p allows up to 1920 × 1080 physical pixels. Changing resolution starts a new stream, so enable Control and Auto-resize again. Maximized, fixed-size or tiled windows can ignore resize requests. Terminals may round to whole character cells. Menus can temporarily expand the capture area.
 
+If Chrome stops decoding frames during a resize, Xshare requests a fresh frame and retries H.264 with a preference for software decoding. If decoding stalls again, the stream switches to JPEG at up to 15 fps. Both steps keep the connection, controls and audio session open.
+
 The change is visible on the host. Turning off Auto-resize or releasing Control stops further requests and leaves the window at its last size.
 
 ### Install and detach
@@ -69,7 +71,7 @@ Sound travels from the host to Chrome. Playback continues on the host. Xshare do
 
 ### Reading the HUD
 
-The overlay updates once a second. Bandwidth is received binary payload for video, cursor and audio, excluding transport overhead. Displayed fps counts canvas updates across browser repaint cycles. The drop count is cumulative for this stream. **Host** counts changed samples replaced while three frames were awaiting acknowledgement. **Browser** counts video frames overwritten before a browser repaint. Idle time adds no drops. These are application-level measurements. The WebSocket transport does not expose a network packet-loss count.
+The overlay updates once a second. Bandwidth is received binary payload for video, cursor and audio, excluding transport overhead. Displayed fps counts canvas updates across browser repaint cycles. The drop count is cumulative for this stream. **Host** counts changed samples replaced while three frames were awaiting acknowledgement. **Browser** counts frames skipped during decoding or overwritten before a browser repaint. Idle time adds no drops. These are application-level measurements. The WebSocket transport does not expose a network packet-loss count.
 
 ### Game cursors
 

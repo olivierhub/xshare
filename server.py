@@ -168,6 +168,9 @@ async def paste(ws, proc, kind, data):
 async def receive_controls(ws, proc, view_only, sound, window, clipboard):
     enabled = False
     upload = None
+    # Each stream can retry H.264 once and then switch to JPEG. Recovery
+    # changes only the video encoder, including for a view-only connection.
+    recovery = {"video-refresh", "video-jpeg"}
     async for msg in ws:
         # A paste header is followed immediately by bounded binary chunks.
         # Any other command (including loss of control) cancels the partial paste.
@@ -193,6 +196,12 @@ async def receive_controls(ws, proc, view_only, sound, window, clipboard):
             await sound.stop()
         elif msg.data in ("ack", "release"):
             command = msg.data
+        elif msg.data in ("video-refresh", "video-jpeg"):
+            if msg.data in recovery:
+                command = msg.data
+                recovery.remove(command)
+                if command == "video-jpeg":
+                    recovery.clear()
         elif not view_only:
             if msg.data in ("control", "watch"):
                 enabled = msg.data == "control"

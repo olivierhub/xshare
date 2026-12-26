@@ -35,6 +35,16 @@ class InputTest(unittest.TestCase):
 
 
 class ControlsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_video_recovery(self):
+        ws, proc = MagicMock(), MagicMock()
+        proc.stdin.drain = AsyncMock()
+        messages = ["control", "video-refresh", "video-refresh", "ack", "video-jpeg",
+                    "video-refresh", "video-jpeg", '["resize",1200,800]']
+        ws.__aiter__.return_value = [MagicMock(type=WSMsgType.TEXT, data=m) for m in messages]
+        await server.receive_controls(ws, proc, True, None, True, False)
+        commands = [args[0][0] for args in proc.stdin.write.call_args_list]
+        self.assertEqual(commands, [b"video-refresh\n", b"ack\n", b"video-jpeg\n"])
+
     async def test_control_permissions(self):
         text = "héllo\nresize 800 600\n☀"
         events = ["copy", "paste " + text, '["resize",1200,800]']
